@@ -1,0 +1,264 @@
+// Typed client for the Asyst FastAPI backend.
+export const API_URL = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(/\/$/, "");
+
+export type Role = "date" | "id" | "metric" | "dimension" | "text";
+export type Agg = "sum" | "mean" | "median" | "count" | "min" | "max";
+export type Grain = "day" | "week" | "month" | "quarter" | "year";
+export type ChartType = "bar" | "line" | "area" | "scatter";
+export type Tone = "good" | "bad" | "neutral" | "warning";
+
+export interface ColumnProfile {
+  name: string;
+  role: Role;
+  completeness: number;
+  null_count: number;
+  unique: number;
+  stats: {
+    min?: number | string | null;
+    max?: number | string | null;
+    median?: number | null;
+    mean?: number | null;
+    sum?: number | null;
+    outliers?: number;
+    range_days?: number;
+    top?: { value: string; count: number }[];
+  };
+}
+
+export interface Anomaly {
+  kind: "outliers" | "missing";
+  column: string;
+  severity: "warning" | "serious";
+  message: string;
+}
+
+export interface InsightCard {
+  kind: "change" | "driver" | "forecast" | "segment" | "quality";
+  tone: Tone;
+  title: string;
+  body: string;
+}
+
+export interface Profile {
+  kpis: { label: string; value: number; unit?: string }[];
+  health_score: number;
+  missing_percentage: number;
+  duplicates_removed: number;
+  total_outliers: number;
+  columns: ColumnProfile[];
+  anomalies: Anomaly[];
+  roles: { metrics: string[]; dimensions: string[]; dates: string[]; default_metric: string | null };
+  suggested_questions: string[];
+  insights: InsightCard[];
+}
+
+export interface Dataset {
+  id: string;
+  name: string;
+  created_at: string;
+  rows: number;
+  columns: number;
+  profile: Profile;
+  insight: string | null;
+}
+
+export interface DatasetListItem {
+  id: string;
+  name: string;
+  created_at: string;
+  rows: number | null;
+  columns: number | null;
+  health_score: number | null;
+}
+
+export interface Series {
+  key: string;
+  name: string;
+}
+
+export interface AggregateResult {
+  x: string;
+  y: string | null;
+  agg: Agg | null;
+  grain: Grain | null;
+  x_kind: "time" | "category" | "numeric";
+  breakdown?: string | null;
+  series: Series[];
+  data: Record<string, string | number | null>[];
+  truncated: { shown: number; total: number } | null;
+  partial_last?: string | null;
+}
+
+export interface DashboardChart extends AggregateResult {
+  title: string;
+  chart_type: ChartType;
+}
+
+export interface ForecastResult {
+  date_column: string;
+  metric: string | null;
+  agg: string;
+  grain: Grain;
+  horizon: number;
+  method: string;
+  series_label: string;
+  rows: { x: string; actual?: number; forecast?: number; band?: [number, number] }[];
+  forecast: { x: string; value: number; lower: number; upper: number }[];
+  backtest: { holdout: number; mape: number | null; baseline_mape: number | null } | null;
+  partial_period_dropped: string | null;
+  summary: { next_total: number; previous_total: number; change_pct: number | null; aggregate_over_horizon: boolean; compare_label: string };
+}
+
+export interface DriverRow {
+  value: string;
+  current: number;
+  previous: number;
+  delta: number;
+  share_of_change: number | null;
+  pct_change: number | null;
+}
+
+export interface DriversResult {
+  metric: string | null;
+  agg: "sum" | "count";
+  date_column: string;
+  grain: Grain;
+  series_label: string;
+  current: { label: string; value: number };
+  previous: { label: string; value: number };
+  change: number;
+  change_pct: number | null;
+  skipped_partial_period: string | null;
+  top_drivers: (DriverRow & { dimension: string })[];
+  breakdowns: { dimension: string; rows: DriverRow[]; concentration: number }[];
+  narrative: string | null;
+}
+
+export interface ChatChart {
+  type: "bar" | "line" | "area" | "scatter" | "none" | "forecast";
+  x?: string;
+  y?: string[];
+}
+
+export interface ChatResponse {
+  intent: "query" | "forecast" | "chat";
+  answer: string;
+  sql: string | null;
+  error?: string;
+  columns: string[];
+  data: Record<string, string | number | null>[];
+  row_count: number;
+  chart: ChatChart;
+  followups: string[];
+  forecast?: ForecastResult;
+}
+
+export interface ChatTurn {
+  role: "user" | "assistant";
+  content: string;
+  sql?: string | null;
+}
+
+export interface RegressionResult {
+  target: string;
+  rows: number;
+  correlations: { feature: string; r: number }[];
+  baseline: { r_squared: number; adj_r_squared: number; features: number };
+  final: { r_squared: number; adj_r_squared: number; features: number } | null;
+  effects: { feature: string; coefficient: number; p_value: number; effect_per_std: number; significant: boolean }[];
+  dropped: string[];
+  interpretation: string | null;
+}
+
+export interface SimulatorFeature {
+  name: string;
+  type: "numeric" | "categorical";
+  min?: number;
+  max?: number;
+  median?: number;
+  mean?: number;
+  categories?: string[];
+  mode?: string;
+}
+
+export interface TrainResult {
+  task: "regression" | "classification";
+  target: string;
+  rows: number;
+  leaderboard: { name: string; label: string; score: number; metric: string; metrics: Record<string, number> }[];
+  best: string;
+  importances: { feature: string; importance: number }[];
+  simulator: SimulatorFeature[];
+  classes: string[] | null;
+  targets: string[];
+  features: string[];
+  excluded: string[];
+  leakage_warning: { feature: string; importance: number } | null;
+  interpretation: string | null;
+}
+
+export interface PredictResult {
+  model: string;
+  prediction: number | string;
+  probabilities?: Record<string, number>;
+}
+
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(`${API_URL}${path}`, init);
+  } catch {
+    throw new ApiError(`Can't reach the analysis server at ${API_URL}. Is the backend running?`, 0);
+  }
+  const body = await res.json().catch(() => null);
+  if (!res.ok) {
+    const detail = body?.detail;
+    const message = typeof detail === "string" ? detail : Array.isArray(detail) ? detail.map((d) => d.msg).join(", ") : `Request failed (${res.status})`;
+    throw new ApiError(message, res.status);
+  }
+  return body as T;
+}
+
+const json = (body: unknown): RequestInit => ({
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(body),
+});
+
+export const api = {
+  health: () => request<{ status: string; ai_configured: boolean }>("/api/health"),
+  listDatasets: () => request<DatasetListItem[]>("/api/datasets"),
+  getDataset: (id: string) => request<Dataset>(`/api/datasets/${id}`),
+  deleteDataset: (id: string) => request<{ deleted: string }>(`/api/datasets/${id}`, { method: "DELETE" }),
+  upload: (file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return request<Dataset>("/api/datasets", { method: "POST", body: form });
+  },
+  rows: (id: string, params: { offset?: number; limit?: number; sort?: string; desc?: boolean }) => {
+    const q = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => v !== undefined && v !== "" && q.set(k, String(v)));
+    return request<{ total: number; columns: string[]; rows: Record<string, string | number | null>[] }>(`/api/datasets/${id}/rows?${q}`);
+  },
+  aggregate: (id: string, body: { x: string; y?: string | null; agg: Agg; breakdown?: string | null; grain?: Grain | null; chart_type: ChartType; limit?: number }) =>
+    request<AggregateResult>(`/api/datasets/${id}/aggregate`, json(body)),
+  dashboard: (id: string) => request<{ source: "ai" | "rules"; charts: DashboardChart[] }>(`/api/datasets/${id}/dashboard`),
+  forecast: (id: string, body: { date_column: string; metric: string | null; agg: "sum" | "mean" | "count"; grain?: Grain | null; horizon?: number | null }) =>
+    request<ForecastResult>(`/api/datasets/${id}/forecast`, json(body)),
+  drivers: (id: string, body: { date_column: string; metric: string | null; agg: "sum" | "count"; grain?: Grain | null }) =>
+    request<DriversResult>(`/api/datasets/${id}/drivers`, json(body)),
+  chat: (id: string, question: string, history: ChatTurn[]) => request<ChatResponse>(`/api/datasets/${id}/chat`, json({ question, history })),
+  regression: (id: string, target?: string | null) => request<RegressionResult>(`/api/datasets/${id}/regression`, json({ target: target || null })),
+  train: (id: string, target?: string | null, exclude: string[] = []) =>
+    request<TrainResult>(`/api/datasets/${id}/ml/train`, json({ target: target || null, exclude })),
+  predict: (id: string, inputs: Record<string, string | number>, model_name?: string) =>
+    request<PredictResult>(`/api/datasets/${id}/ml/predict`, json({ inputs, model_name })),
+};

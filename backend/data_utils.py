@@ -1,5 +1,6 @@
 # backend/data_utils.py
 # Shared helpers for column cleaning, type detection, target selection and JSON-safe output.
+import datetime
 import math
 import re
 
@@ -105,6 +106,26 @@ def usable_feature_columns(df: pd.DataFrame, target: str, date_columns=(), max_c
     return features
 
 
+def column_role(df: pd.DataFrame, col: str, date_columns=()) -> str:
+    """Semantic role used by the UI and the analytics engine.
+
+    date      -> time axis
+    id        -> identifier, never aggregated or used as a feature
+    metric    -> numeric measure you sum / average
+    dimension -> low-cardinality category you group by
+    text      -> free text / high-cardinality labels
+    """
+    if col in date_columns:
+        return "date"
+    if is_id_like(df, col):
+        return "id"
+    if is_numeric(df[col]):
+        return "metric"
+    if df[col].nunique(dropna=True) <= 50:
+        return "dimension"
+    return "text"
+
+
 def json_safe(obj):
     """Recursively convert numpy/pandas values to plain JSON types; NaN/inf/NaT become None."""
     if isinstance(obj, dict):
@@ -120,8 +141,16 @@ def json_safe(obj):
     if isinstance(obj, (float, np.floating)):
         value = float(obj)
         return value if math.isfinite(value) else None
-    if isinstance(obj, (pd.Timestamp,)):
-        return None if pd.isna(obj) else obj.isoformat()
+    if isinstance(obj, (pd.Timestamp, datetime.datetime)):
+        if pd.isna(obj):
+            return None
+        if obj.hour == 0 and obj.minute == 0 and obj.second == 0 and obj.microsecond == 0:
+            return obj.strftime("%Y-%m-%d")
+        return obj.isoformat()
+    if isinstance(obj, datetime.date):
+        return obj.isoformat()
+    if isinstance(obj, pd.Period):
+        return str(obj)
     if obj is None or obj is pd.NaT:
         return None
     try:

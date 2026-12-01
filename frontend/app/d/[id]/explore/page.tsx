@@ -1,0 +1,137 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import { AreaChart as AreaIcon, BarChart3, LineChart as LineIcon, ScatterChart as ScatterIcon } from "lucide-react";
+
+import { useDataset } from "@/components/app/dataset-context";
+import { ErrorNote, PageHeader } from "@/components/app/states";
+import { ChartCard } from "@/components/charts/chart-card";
+import { ChartView } from "@/components/charts/chart-view";
+import { aggregateTable, chartSubtitle } from "@/components/charts/helpers";
+import { Segmented } from "@/components/ui/segmented";
+import { Select } from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
+import { api, type AggregateResult, type Agg, type ChartType, type Grain } from "@/lib/api";
+import { pretty } from "@/lib/format";
+
+const AGG_OPTIONS: { value: Agg; label: string }[] = [
+  { value: "sum", label: "Sum" },
+  { value: "mean", label: "Average" },
+  { value: "median", label: "Median" },
+  { value: "min", label: "Minimum" },
+  { value: "max", label: "Maximum" },
+  { value: "count", label: "Count rows" },
+];
+
+const GRAIN_OPTIONS = [
+  { value: "", label: "Automatic" },
+  { value: "day", label: "Day" },
+  { value: "week", label: "Week" },
+  { value: "month", label: "Month" },
+  { value: "quarter", label: "Quarter" },
+  { value: "year", label: "Year" },
+];
+
+export default function ExplorePage() {
+  const ds = useDataset();
+  const { metrics, dimensions, dates, default_metric } = ds.profile.roles;
+
+  const [type, setType] = useState<ChartType>(dates.length ? "line" : "bar");
+  const [x, setX] = useState<string>(dates[0] ?? dimensions[0] ?? ds.profile.columns[0]?.name ?? "");
+  const [y, setY] = useState<string>(default_metric ?? "");
+  const [agg, setAgg] = useState<Agg>(default_metric ? "sum" : "count");
+  const [breakdown, setBreakdown] = useState("");
+  const [grain, setGrain] = useState("");
+  const [result, setResult] = useState<AggregateResult | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  const xOptions = useMemo(() => {
+    if (type === "scatter") return metrics.map((m) => ({ value: m, label: pretty(m) }));
+    if (type === "line" || type === "area") return [...dates, ...dimensions].map((c) => ({ value: c, label: pretty(c) }));
+    return [...dimensions, ...dates, ...ds.profile.columns.filter((c) => c.role === "text").map((c) => c.name)].map((c) => ({ value: c, label: pretty(c) }));
+  }, [type, metrics, dates, dimensions, ds.profile.columns]);
+
+  // Keep the selection valid when the chart type changes
+  const effectiveX = xOptions.some((o) => o.value === x) ? x : xOptions[0]?.value ?? "";
+  const effectiveY = type === "scatter" && y === effectiveX ? metrics.find((m) => m !== effectiveX) ?? "" : y;
+  const isTime = dates.includes(effectiveX);
+
+  useEffect(() => {
+    if (!effectiveX || (agg !== "count" && !effectiveY && type !== "scatter")) return;
+    let active = true;
+    const timer = setTimeout(() => {
+      setLoading(true);
+      api
+        .aggregate(ds.id, {
+          x: effectiveX,
+          y: agg === "count" && type !== "scatter" ? null : effectiveY || null,
+          agg,
+          breakdown: breakdown && breakdown !== effectiveX ? breakdown : null,
+          grain: isTime && grain ? (grain as Grain) : null,
+          chart_type: type,
+          limit: 20,
+        })
+        .then((r) => active && (setResult(r), setError(null)))
+        .catch((e: Error) => active && setError(e.message))
+        .finally(() => active && setLoading(false));
+    }, 150);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [ds.id, type, effectiveX, effectiveY, agg, breakdown, grain, isTime]);
+
+  const title =
+    type === "scatter"
+      ? `${pretty(effectiveY)} vs ${pretty(effectiveX).toLowerCase()}`
+      : agg === "count"
+        ? `Rows by ${pretty(effectiveX).toLowerCase()}`
+        : `${AGG_OPTIONS.find((a) => a.value === agg)?.label} of ${pretty(effectiveY).toLowerCase()} by ${pretty(effectiveX).toLowerCase()}`;
+
+  return (
+    <div className="flex flex-col gap-6">
+      <PageHeader title="Explore" description="Build any chart. Grouping runs on the server, so large files stay fast." />
+
+      <div className="flex flex-col gap-4 rounded-xl bg-card p-4 ring-1 ring-border">
+        <Segmented
+          label="Chart"
+          value={type}
+          onChange={setType}
+          options={[
+            { value: "bar", label: "Bar", icon: <BarChart3 /> },
+            { value: "line", label: "Line", icon: <LineIcon /> },
+            { value: "area", label: "Area", icon: <AreaIcon /> },
+            { value: "scatter", label: "Scatter", icon: <ScatterIcon /> },
+          ]}
+        />
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+          <Select label={type === "scatter" ? "X value" : "Group by"} value={effectiveX} onChange={setX} options={xOptions} />
+          <Select label={type === "scatter" ? "Y value" : "Value"} value={effectiveY} onChange={setY}
+            options={metrics.filter((m) => type !== "scatter" || m !== effectiveX).map((m) => ({ value: m, label: pretty(m) }))}
+            disabled={agg === "count" && type !== "scatter"} />
+          {type !== "scatter" && <Select label="Calculation" value={agg} onChange={(v) => setAgg(v as Agg)} options={AGG_OPTIONS} />}
+          <Select label={type === "scatter" ? "Colour by" : "Split by"} value={breakdown} onChange={setBreakdown} placeholder="None"
+            options={dimensions.filter((d) => d !== effectiveX).map((d) => ({ value: d, label: pretty(d) }))} />
+          {isTime && type !== "scatter" && <Select label="Time grain" value={grain} onChange={setGrain} options={GRAIN_OPTIONS} />}
+        </div>
+      </div>
+
+      {error && <ErrorNote message={error} />}
+      {!result && !error && <Skeleton className="h-96" />}
+      {result && (
+        <ChartCard title={title} subtitle={chartSubtitle(result)} table={aggregateTable(result)} className={loading ? "opacity-60 transition-opacity" : ""}>
+          <ChartView
+            type={type}
+            data={result.data}
+            series={result.series}
+            xKind={result.x_kind}
+            stacked={!!result.breakdown && (type === "bar" || type === "area") && (agg === "sum" || agg === "count")}
+            xLabel={pretty(result.x)}
+            height={380}
+          />
+        </ChartCard>
+      )}
+    </div>
+  );
+}

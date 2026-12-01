@@ -1,28 +1,74 @@
-# Asyst — AI Business Intelligence Copilot
+# Asyst — your AI data analyst
 
-Upload a CSV/Excel file and get automated cleaning, data-health diagnostics, natural-language Q&A over your data (LLM → SQL via DuckDB), statistical regression analysis, AutoML model training with a what-if predictor, and an AI-generated chart dashboard.
+Upload a CSV or Excel file and Asyst will:
 
-- **frontend/** — Next.js 16 + React 19 + Tailwind + Recharts (runs on `localhost:3000`)
-- **backend/** — FastAPI + pandas + DuckDB + scikit-learn + statsmodels, using Groq LLMs (runs on `localhost:8000`)
-- **app.py** — early Streamlit prototype
+- **Profile and clean it.** Detects dates, numbers, categories and IDs from the values themselves, removes duplicates and keeps missing values honest instead of guessing them.
+- **Answer questions in plain English.** A planner turns your question into one read-only SQL query, runs it in a locked-down DuckDB sandbox, fixes its own SQL once if it fails, and answers only from the real result. You can open the SQL under every answer. Follow-up questions remember the conversation.
+- **Explain why numbers moved.** Compares the latest full period with the one before and ranks the segments (region, product, …) that pushed the total up or pulled it down.
+- **Forecast.** Tries several exponential-smoothing models plus a seasonal baseline, picks the one that best predicted your recent history, and shows an 80% likely range and its measured accuracy.
+- **Build dashboards.** An AI-picked dashboard (validated against your columns, with rule-based fallback) and a chart builder where all grouping runs on the server.
+- **Model.** One-click AutoML (linear, random forest, gradient boosting) with permutation importance and a what-if simulator, plus a regression view of which inputs significantly drive a metric.
+
+## Project layout
+
+| Path | What it is |
+|---|---|
+| `frontend/` | Next.js 16 + React 19 + TypeScript + Tailwind 4 + Recharts. Light and dark themes. |
+| `backend/main.py` | FastAPI app: datasets, profiling, charts, dashboard, forecast and change-analysis endpoints |
+| `backend/chatbot.py` | Ask-AI chat: planner, SQL sandbox, self-correction, narration |
+| `backend/analytics.py` | Aggregation, forecasting (ETS), driver analysis and automatic insight cards |
+| `backend/studio.py` | Regression and AutoML |
+| `backend/store.py` | Per-upload dataset store (Parquet + JSON in `backend/data/`) |
+| `backend/profiling.py` | File reading, cleaning and column profiling |
+| `app.py` | The original Streamlit prototype (not used by the new app) |
 
 ## Setup
 
-### Backend
+### 1. Backend (Python 3.12)
+
 ```bash
 python -m venv venv
-venv\Scripts\activate          # Windows
+venv\Scripts\activate                     # Windows (macOS/Linux: source venv/bin/activate)
 pip install -r backend/requirements.txt
-copy backend\.env.example backend\.env   # then put your Groq API key in backend/.env
+copy backend\.env.example backend\.env    # then put your Groq API key in backend/.env
 cd backend
 uvicorn main:app --reload --port 8000
 ```
 
-### Frontend
+Settings (all optional except the key) go in `backend/.env`:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `GROQ_API_KEY` | — | Needed for chat, summaries and AI dashboards. Everything else works without it. |
+| `SQL_MODEL` | `openai/gpt-oss-120b` | Model that plans and writes SQL |
+| `FAST_MODEL` | `openai/gpt-oss-20b` | Model that writes short explanations |
+| `CORS_ORIGINS` | `http://localhost:3000` | Comma-separated frontend URLs |
+| `DATA_DIR` | `backend/data` | Where uploads are stored |
+| `MAX_UPLOAD_MB` | `50` | Upload size limit |
+
+### 2. Frontend (Node 20+)
+
 ```bash
 cd frontend
 npm install
+copy .env.example .env.local              # only if the API is not on http://localhost:8000
 npm run dev
 ```
 
 Open http://localhost:3000.
+
+## API overview
+
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/api/datasets` | Upload a file, returns the dataset with its profile and insights |
+| `GET` | `/api/datasets` | List uploads |
+| `GET / DELETE` | `/api/datasets/{id}` | Get or delete a dataset |
+| `GET` | `/api/datasets/{id}/rows` | Paged, sortable rows |
+| `POST` | `/api/datasets/{id}/aggregate` | Chart-ready aggregation |
+| `GET` | `/api/datasets/{id}/dashboard` | AI-picked dashboard with data |
+| `POST` | `/api/datasets/{id}/chat` | Ask AI (send `history` for follow-ups) |
+| `POST` | `/api/datasets/{id}/forecast` | Time-series forecast |
+| `POST` | `/api/datasets/{id}/drivers` | Why a metric changed |
+| `POST` | `/api/datasets/{id}/regression` | What drives a metric |
+| `POST` | `/api/datasets/{id}/ml/train`, `/ml/predict` | AutoML and what-if predictions |

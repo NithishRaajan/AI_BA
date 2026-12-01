@@ -13,12 +13,15 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Asyst | AI Data Analyst",
-  description: "Transform raw data into instant, actionable business intelligence and predictive insights.",
+  title: "Asyst — AI data analyst",
+  description: "Upload a spreadsheet and get trustworthy answers, forecasts and the reasons behind every change.",
   icons: {
-    icon: 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="25" y="25" width="50" height="50" rx="10" fill="%235c62ec" transform="rotate(45 50 50)"/><rect x="42.5" y="42.5" width="15" height="15" rx="3" fill="white"/></svg>',
+    icon: 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="%234f46e5"/><path d="M9 22V14M16 22V9M23 22v-5" stroke="white" stroke-width="3" stroke-linecap="round"/></svg>',
   },
 };
+
+// Applies the saved theme before first paint so there is no light/dark flash.
+const themeScript = `(function(){try{var t=localStorage.getItem('asyst-theme');var d=t?t==='dark':window.matchMedia('(prefers-color-scheme: dark)').matches;document.documentElement.classList.toggle('dark',d);}catch(e){}})();`;
 
 export default function RootLayout({
   children,
@@ -26,11 +29,11 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html
-      lang="en"
-      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
-    >
-      <body className="min-h-full flex flex-col">{children}</body>
+    <html lang="en" suppressHydrationWarning className={`${geistSans.variable} ${geistMono.variable} h-full`}>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: themeScript }} />
+      </head>
+      <body className="min-h-full">{children}</body>
     </html>
   );
 }

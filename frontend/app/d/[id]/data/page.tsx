@@ -1,0 +1,132 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { ChevronLeft, ChevronRight, Download } from "lucide-react";
+
+import { useDataset } from "@/components/app/dataset-context";
+import { ErrorNote, PageHeader } from "@/components/app/states";
+import { DataTable } from "@/components/data-table";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Segmented } from "@/components/ui/segmented";
+import { api, type ColumnProfile, type Role } from "@/lib/api";
+import { downloadCsv, formatNumber, pretty } from "@/lib/format";
+
+const ROLE_LABEL: Record<Role, string> = { date: "Date", id: "Identifier", metric: "Number", dimension: "Category", text: "Text" };
+const PAGE = 100;
+
+function ColumnSummary({ c }: { c: ColumnProfile }) {
+  if (c.role === "date") return <>{c.stats.min} → {c.stats.max}</>;
+  if (c.role === "metric" || (c.role === "id" && c.stats.median !== undefined))
+    return (
+      <span className="tabular">
+        {formatNumber(Number(c.stats.min))} – {formatNumber(Number(c.stats.max))} · median {formatNumber(c.stats.median ?? null)}
+        {c.stats.outliers ? ` · ${c.stats.outliers} outliers` : ""}
+      </span>
+    );
+  const top = c.stats.top?.slice(0, 3).map((t) => t.value).join(", ");
+  return <>{top ? `Most common: ${top}` : ""}</>;
+}
+
+export default function DataPage() {
+  const ds = useDataset();
+  const [view, setView] = useState<"columns" | "rows">("columns");
+  const [offset, setOffset] = useState(0);
+  const [sort, setSort] = useState<{ key: string; desc: boolean } | null>(null);
+  const [page, setPage] = useState<{ total: number; columns: string[]; rows: Record<string, string | number | null>[] } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (view !== "rows") return;
+    let active = true;
+    api
+      .rows(ds.id, { offset, limit: PAGE, sort: sort?.key, desc: sort?.desc })
+      .then((p) => active && (setPage(p), setError(null)))
+      .catch((e: Error) => active && setError(e.message));
+    return () => {
+      active = false;
+    };
+  }, [ds.id, view, offset, sort]);
+
+  return (
+    <div className="flex flex-col gap-6">
+      <PageHeader
+        title="Data"
+        description="How each column was understood, and the cleaned rows. Missing values are kept as missing, not filled in."
+        actions={<Segmented value={view} onChange={setView} options={[{ value: "columns", label: "Columns" }, { value: "rows", label: "Rows" }]} />}
+      />
+
+      {view === "columns" ? (
+        <div className="overflow-x-auto rounded-xl bg-card ring-1 ring-border">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="border-b text-left text-xs text-muted-foreground">
+                <th className="px-4 py-2.5 font-medium">Column</th>
+                <th className="px-4 py-2.5 font-medium">Type</th>
+                <th className="px-4 py-2.5 font-medium">Complete</th>
+                <th className="px-4 py-2.5 font-medium">Distinct</th>
+                <th className="px-4 py-2.5 font-medium">Summary</th>
+              </tr>
+            </thead>
+            <tbody>
+              {ds.profile.columns.map((c) => (
+                <tr key={c.name} className="border-b last:border-0">
+                  <td className="px-4 py-2.5 font-medium">{pretty(c.name)}</td>
+                  <td className="px-4 py-2.5">
+                    <Badge variant={c.role === "metric" ? "accent" : "default"}>{ROLE_LABEL[c.role]}</Badge>
+                  </td>
+                  <td className="px-4 py-2.5 tabular">
+                    <div className="flex items-center gap-2">
+                      <div className="h-1.5 w-16 overflow-hidden rounded-full bg-muted" aria-hidden>
+                        <div className={`h-full ${c.completeness >= 95 ? "bg-good" : c.completeness >= 80 ? "bg-warning" : "bg-critical"}`} style={{ width: `${c.completeness}%` }} />
+                      </div>
+                      {c.completeness}%
+                    </div>
+                  </td>
+                  <td className="px-4 py-2.5 tabular">{c.unique.toLocaleString()}</td>
+                  <td className="max-w-md truncate px-4 py-2.5 text-muted-foreground">
+                    <ColumnSummary c={c} />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-3">
+          {error && <ErrorNote message={error} />}
+          {page && (
+            <>
+              <DataTable
+                columns={page.columns.map((c) => ({ key: c, label: pretty(c) }))}
+                rows={page.rows}
+                maxHeight={600}
+                sort={sort}
+                onSort={(key) => {
+                  setOffset(0);
+                  setSort((s) => (s?.key === key ? { key, desc: !s.desc } : { key, desc: true }));
+                }}
+              />
+              <div className="flex items-center justify-between text-sm text-muted-foreground">
+                <span className="tabular">
+                  {offset + 1}–{Math.min(offset + PAGE, page.total)} of {page.total.toLocaleString()} rows
+                </span>
+                <div className="flex items-center gap-1">
+                  <Button variant="outline" size="sm" onClick={() => downloadCsv(`${ds.name.replace(/\.\w+$/, "")}-page.csv`, page.columns, page.rows)}>
+                    <Download /> This page
+                  </Button>
+                  <Button variant="outline" size="icon-sm" disabled={offset === 0} onClick={() => setOffset((o) => Math.max(0, o - PAGE))} aria-label="Previous page">
+                    <ChevronLeft />
+                  </Button>
+                  <Button variant="outline" size="icon-sm" disabled={offset + PAGE >= page.total} onClick={() => setOffset((o) => o + PAGE)} aria-label="Next page">
+                    <ChevronRight />
+                  </Button>
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

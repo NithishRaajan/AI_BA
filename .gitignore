@@ -20,3 +20,6 @@ out/
 Thumbs.db
 .vscode/
 .idea/
+
+# Uploaded datasets
+backend/data/
