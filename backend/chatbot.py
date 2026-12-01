@@ -11,13 +11,13 @@ from sklearn.preprocessing import PolynomialFeatures
 from sklearn.linear_model import LinearRegression
 from sklearn.pipeline import make_pipeline
 
-import shared_state
 import sys
 import os
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
-from fastapi import APIRouter, HTTPException
-# ... rest of your imports ...
+import shared_state
+from data_utils import records, json_safe
+
 router = APIRouter()
 
 # Groq API key is read from the GROQ_API_KEY env var or backend/.env
@@ -32,12 +32,38 @@ def mask_pii(text: str) -> str:
     text = re.sub(r'\b(?:\d[ -]*?){13,16}\b', '[REDACTED_CARD]', text)
     return text
 
+_BLOCKED_KEYWORDS = [
+    'DROP', 'DELETE', 'INSERT', 'UPDATE', 'ALTER', 'TRUNCATE', 'GRANT', 'CREATE',
+    'COPY', 'EXPORT', 'IMPORT', 'ATTACH', 'DETACH', 'INSTALL', 'LOAD', 'PRAGMA', 'SET', 'RESET',
+    'CALL', 'CHECKPOINT', 'VACUUM',
+]
+
 def verify_sql_safety(query: str):
-    dangerous_keywords = ['DROP', 'DELETE', 'INSERT', 'UPDATE', 'ALTER', 'TRUNCATE', 'GRANT']
-    query_upper = query.upper()
-    for keyword in dangerous_keywords:
+    """Allow only a single read-only SELECT / WITH statement."""
+    stripped = query.strip().rstrip(';').strip()
+    if ';' in stripped:
+        raise Exception("Security Firewall Alert: Only one SQL statement is allowed.")
+    if not re.match(r'^(SELECT|WITH)\b', stripped, re.IGNORECASE):
+        raise Exception("Security Firewall Alert: Only SELECT queries are allowed.")
+    query_upper = stripped.upper()
+    for keyword in _BLOCKED_KEYWORDS:
         if re.search(rf'\b{keyword}\b', query_upper):
             raise Exception(f"Security Firewall Alert: Blocked unauthorized SQL operation -> {keyword}")
+    return stripped
+
+def run_readonly_sql(query: str):
+    """Run SQL against the uploaded data in a sandbox with no file, network or extension access."""
+    safe_query = verify_sql_safety(query)
+    con = duckdb.connect(config={"enable_external_access": False})
+    try:
+        con.register("global_df", shared_state.global_df)
+        con.execute("SET lock_configuration = true")
+        return con.execute(safe_query).df()
+    finally:
+        con.close()
+
+def clean_sql(text: str) -> str:
+    return text.strip().replace("```sql", "").replace("```", "").strip()
 
 @router.post("/api/chat")
 async def ask_data_question(request: ChatRequest):
@@ -66,26 +92,39 @@ async def ask_data_question(request: ChatRequest):
             temperature=0
         )
         
-        generated_sql = sql_response.choices[0].message.content.strip()
-        generated_sql = generated_sql.replace("```sql", "").replace("```", "").strip()
+        generated_sql = clean_sql(sql_response.choices[0].message.content)
         
         final_data = []
-        sql_failed = False
         is_general_chat = (generated_sql.upper() == "GENERAL_CHAT")
 
         if not is_general_chat:
             try:
-                verify_sql_safety(generated_sql)
-                # Assign the shared dataframe to a local variable named global_df so DuckDB can query it
-                global_df = shared_state.global_df 
-                result_df = duckdb.query(generated_sql).df()
-                final_data = result_df.to_dict(orient="records")
+                result_df = run_readonly_sql(generated_sql)
             except Exception as sql_err:
-                print(f"SQL Error: {sql_err}")
-                global_df = shared_state.global_df 
-                result_df = duckdb.query("SELECT * FROM global_df LIMIT 5").df()
-                final_data = result_df.to_dict(orient="records")
-                sql_failed = True
+                print(f"SQL Error (attempt 1): {sql_err}")
+                # Give the model the error once so it can correct its own query
+                retry_response = client.chat.completions.create(
+                    messages=[
+                        {"role": "user", "content": sql_prompt},
+                        {"role": "assistant", "content": generated_sql},
+                        {"role": "user", "content": f"That query failed with this error: {sql_err}\nReturn ONLY a corrected DuckDB SELECT query, no markdown."},
+                    ],
+                    model="llama-3.3-70b-versatile",
+                    temperature=0
+                )
+                generated_sql = clean_sql(retry_response.choices[0].message.content)
+                try:
+                    result_df = run_readonly_sql(generated_sql)
+                except Exception as retry_err:
+                    print(f"SQL Error (attempt 2): {retry_err}")
+                    # Be honest instead of answering from unrelated sample rows
+                    return {
+                        "answer": "I couldn't build a working query for that question. Try rephrasing it or mention the exact column names you're interested in.",
+                        "data": [],
+                        "chart_config": {"type": "none", "x": "", "y": ""},
+                        "sql": generated_sql
+                    }
+            final_data = records(result_df)
                 
         ai_data_sample = final_data[:30] if not is_general_chat else []
         
@@ -120,8 +159,6 @@ async def ask_data_question(request: ChatRequest):
         ai_json_output = json.loads(summary_response.choices[0].message.content)
         
         chart_type = ai_json_output.get("chart_type", "none")
-        if sql_failed:
-            chart_type = "none"
             
         x_col = ai_json_output.get("x_column", "")
         y_col = ai_json_output.get("y_column", "")
@@ -165,16 +202,19 @@ async def ask_data_question(request: ChatRequest):
                 print(f"ML Engine Error: {e}")
                 chart_type = "line"
 
-        return {
+        return json_safe({
             "answer": ai_json_output.get("answer", "Here is your data."),
             "data": final_data,
             "chart_config": {
                 "type": chart_type,
                 "x": x_col,
                 "y": y_col
-            }
-        }
+            },
+            "sql": None if is_general_chat else generated_sql
+        })
         
+    except HTTPException:
+        raise
     except Exception as e:
         trace = traceback.format_exc()
         print(f"Error in chat endpoint:\n{trace}")

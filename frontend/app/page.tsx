@@ -15,6 +15,7 @@ export default function Home() {
   const [file, setFile] = useState<File | null>(null);
   const [results, setResults] = useState<any>(null);
   const [loading, setLoading] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'diagnostics' | 'chat' | 'stats' | 'ml' | 'canvas'>('diagnostics');
   const [chatbotPrompt, setChatbotPrompt] = useState("");
   const [scrolled, setScrolled] = useState(false);
@@ -39,16 +40,21 @@ export default function Home() {
   const handleUpload = async () => {
     if (!file) return;
     setLoading(true);
+    setUploadError(null);
     const formData = new FormData();
     formData.append("file", file);
     try {
       const response = await fetch("http://localhost:8000/api/upload", { method: "POST", body: formData });
       const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data?.detail || "Upload failed. Please check the file and try again.");
+      }
       setResults(data);
       setActiveTab('diagnostics');
       setChatbotPrompt("");
     } catch (error) {
       console.error("Error uploading file:", error);
+      setUploadError(error instanceof Error ? error.message : "Could not reach the analysis server. Is the backend running?");
     } finally {
       setLoading(false);
     }
@@ -151,6 +157,9 @@ export default function Home() {
               {loading ? "Analyzing..." : "Initialize Engine"}
             </Button>
           </div>
+          {uploadError && (
+            <p role="alert" className="mt-3 text-sm font-medium text-red-600">{uploadError}</p>
+          )}
         </div>
 
         {/* Dynamic Content (Once File is Uploaded) */}

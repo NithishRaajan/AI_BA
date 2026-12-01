@@ -12,57 +12,65 @@ import json
 import traceback
 
 import shared_state
+from data_utils import json_safe, is_numeric, is_id_like, pick_default_target, usable_feature_columns
 
 router = APIRouter()
 
-class NumpyEncoder(json.JSONEncoder):
-    """Safely converts Numpy/Pandas data types for JSON serialization."""
-    def default(self, obj):
-        if isinstance(obj, np.integer):
-            return int(obj)
-        if isinstance(obj, np.floating):
-            return float(obj)
-        if isinstance(obj, np.ndarray):
-            return obj.tolist()
-        if isinstance(obj, np.bool_):
-            return bool(obj)
-        if pd.isna(obj):
-            return None
-        return super(NumpyEncoder, self).default(obj)
-
 def safe_json_response(data: dict) -> JSONResponse:
-    encoded_str = json.dumps(data, cls=NumpyEncoder)
-    return JSONResponse(content=json.loads(encoded_str))
+    """NaN / inf / numpy values -> valid JSON."""
+    return JSONResponse(content=json_safe(data))
+
+def resolve_target(df: pd.DataFrame, target_column: str | None) -> str:
+    if target_column:
+        if target_column not in df.columns:
+            raise HTTPException(status_code=400, detail=f"Target column '{target_column}' not found in dataset.")
+        return target_column
+    target = pick_default_target(df, shared_state.date_columns)
+    if target is None:
+        raise HTTPException(status_code=400, detail="No numeric column found to analyse. Please choose a target column.")
+    return target
 
 def prepare_data_for_regression(df: pd.DataFrame, target: str):
-    """Handles categorical variables (dummy encoding) and drops NaNs."""
-    df_clean = df.copy().dropna(subset=[target])
+    """Keeps usable features (no ids/dates/constants/huge category lists), fills gaps, dummy-encodes text."""
+    if not is_numeric(df[target]):
+        raise HTTPException(status_code=400, detail=f"Target '{target}' must be numeric for regression analysis.")
+    features = usable_feature_columns(df, target, shared_state.date_columns)
+    if not features:
+        raise HTTPException(status_code=400, detail="No usable feature columns found for regression.")
+    df_clean = df[features + [target]].copy().dropna(subset=[target])
     
     # Fill remaining NaNs in features with median (for numeric) or mode (for categorical)
-    for col in df_clean.columns:
-        if df_clean[col].dtype in ['int64', 'float64']:
+    for col in features:
+        if is_numeric(df_clean[col]):
             df_clean[col] = df_clean[col].fillna(df_clean[col].median())
         else:
-            df_clean[col] = df_clean[col].fillna(df_clean[col].mode()[0])
+            mode = df_clean[col].mode()
+            df_clean[col] = df_clean[col].fillna(mode.iloc[0] if not mode.empty else "Unknown").astype(str)
             
     # Convert text/categorical to dummy variables (1s and 0s)
     df_encoded = pd.get_dummies(df_clean, drop_first=True, dtype=int)
     
-    y = df_encoded[target]
-    X = df_encoded.drop(columns=[target])
+    y = df_encoded[target].astype(float)
+    X = df_encoded.drop(columns=[target]).astype(float)
+    # Drop columns that became constant after encoding
+    X = X.loc[:, X.nunique() > 1]
+    if X.shape[1] == 0:
+        raise HTTPException(status_code=400, detail="No usable feature columns found for regression.")
+    if X.shape[1] >= len(X) - 1:
+        raise HTTPException(status_code=400, detail=f"Not enough rows ({len(X)}) for {X.shape[1]} features. Upload more data.")
     
     return X, y
 
 @router.post("/api/regression/run")
-async def run_statistical_analysis(target_column: str = "annual_revenue_(m)"):
+async def run_statistical_analysis(target_column: str | None = None):
     try:
         # 1. Pull from shared memory
         df = shared_state.global_df 
         if df is None or df.empty:
             raise HTTPException(status_code=400, detail="No dataset loaded. Please upload a file first.")
 
-        # Match target column (fallback to first numeric if missing)
-        target = target_column if target_column in df.columns else df.select_dtypes(include=[np.number]).columns[0]
+        # Use the requested target, or the most likely business metric
+        target = resolve_target(df, target_column)
         
         # 2. Prepare Data
         X, y = prepare_data_for_regression(df, target)
@@ -73,7 +81,9 @@ async def run_statistical_analysis(target_column: str = "annual_revenue_(m)"):
         # STAGE 1: Correlation Check
         # ==========================================
         # Calculate correlation of all features against the target
-        correlations = X.apply(lambda col: col.corr(y)).to_dict()
+        correlations = {k: v for k, v in X.apply(lambda col: col.corr(y)).to_dict().items() if pd.notna(v)}
+        if not correlations:
+            raise HTTPException(status_code=400, detail="Could not compute correlations for this target.")
         # Sort by absolute correlation strength
         sorted_corr = dict(sorted(correlations.items(), key=lambda item: abs(item[1]), reverse=True))
         results_payload["stage1_correlation"] = sorted_corr
@@ -177,6 +187,8 @@ async def run_statistical_analysis(target_column: str = "annual_revenue_(m)"):
 
         return safe_json_response(results_payload)
 
+    except HTTPException:
+        raise
     except Exception as e:
         trace = traceback.format_exc()
         print(f"Error in regression endpoint:\n{trace}")
@@ -203,29 +215,19 @@ async def train_automl_pipeline(target_column: str = None):
         if df is None or df.empty:
             raise HTTPException(status_code=400, detail="No dataset loaded. Please upload a file first.")
 
-        # 2. Auto-detect target column if not supplied
-        # Select first continuous numeric feature with cardinality > 10, or fallback to first numeric column
-        numeric_cols = list(df.select_dtypes(include=[np.number]).columns)
-        
-        if not target_column:
-            candidates = [col for col in numeric_cols if df[col].nunique() > 10 and col not in ['id', 'index']]
-            if candidates:
-                target = candidates[0]
-            elif numeric_cols:
-                target = numeric_cols[0]
-            else:
-                target = list(df.columns)[-1]  # absolute fallback to last column
-        else:
-            target = target_column
-            if target not in df.columns:
-                raise HTTPException(status_code=400, detail=f"Target column '{target}' not found in dataset.")
+        # 2. Use the requested target, or the most likely business metric
+        numeric_cols = [col for col in df.columns if is_numeric(df[col])]
+        target = resolve_target(df, target_column)
 
         # 3. Handle missing values for features and target
         df_clean = df.copy().dropna(subset=[target])
         
         # Build feature specs & clean missing values in features
         feature_specs = {}
-        features_list = [col for col in df_clean.columns if col != target]
+        # Skip ids, dates, constants and huge category lists: they add noise or leak the answer
+        features_list = usable_feature_columns(df_clean, target, shared_state.date_columns)
+        if not features_list:
+            raise HTTPException(status_code=400, detail="No usable feature columns found to train on.")
         
         for col in features_list:
             col_series = df_clean[col]
@@ -248,6 +250,7 @@ async def train_automl_pipeline(target_column: str = None):
                 mode_series = col_series.mode()
                 mode_val = str(mode_series.iloc[0]) if not mode_series.empty else "Unknown"
                 categories = [str(x) for x in col_series.dropna().unique()]
+                df_clean[col] = df_clean[col].astype(object)
                 
                 # Impute missing values with mode
                 df_clean[col] = df_clean[col].fillna(mode_val)
@@ -273,7 +276,8 @@ async def train_automl_pipeline(target_column: str = None):
         X_raw = df_clean[features_list]
         y = df_clean[target]
         
-        X_encoded = pd.get_dummies(X_raw, dtype=int)
+        # "=" separator lets us map dummy columns back to their source column exactly
+        X_encoded = pd.get_dummies(X_raw, dtype=int, prefix_sep="=")
         active_features = list(X_encoded.columns)
 
         # 6. Train-Test Split (80/20)
@@ -382,12 +386,8 @@ async def train_automl_pipeline(target_column: str = None):
             raw_importances = best_estimator.feature_importances_
             for feature_name, importance in zip(active_features, raw_importances):
                 # Trace back to original feature name
-                matched_parent = None
-                for original_col in features_list:
-                    # Match dummy columns created by pd.get_dummies
-                    if feature_name == original_col or feature_name.startswith(original_col + "_"):
-                        matched_parent = original_col
-                        break
+                # Dummy columns are named "<column>=<value>"
+                matched_parent = feature_name.split("=", 1)[0]
                 
                 if matched_parent:
                     feature_importances_aggregated[matched_parent] = feature_importances_aggregated.get(matched_parent, 0.0) + float(importance)
@@ -401,11 +401,7 @@ async def train_automl_pipeline(target_column: str = None):
                     raw_weights = np.mean(raw_weights, axis=0)
                 
                 for feature_name, weight in zip(active_features, raw_weights):
-                    matched_parent = None
-                    for original_col in features_list:
-                        if feature_name == original_col or feature_name.startswith(original_col + "_"):
-                            matched_parent = original_col
-                            break
+                    matched_parent = feature_name.split("=", 1)[0]
                     if matched_parent:
                         feature_importances_aggregated[matched_parent] = feature_importances_aggregated.get(matched_parent, 0.0) + float(weight)
 
@@ -457,7 +453,7 @@ async def train_automl_pipeline(target_column: str = None):
             "leaderboard": leaderboard,
             "feature_importances": sorted_importances,
             "top_features": top_features_specs,
-            "available_columns": [col for col in df.columns if col not in ['id', 'index']]
+            "available_columns": [col for col in df.columns if not is_id_like(df, col) and col not in shared_state.date_columns]
         }
 
         try:
@@ -489,6 +485,8 @@ async def train_automl_pipeline(target_column: str = None):
 
         return safe_json_response(payload)
 
+    except HTTPException:
+        raise
     except Exception as e:
         trace = traceback.format_exc()
         print(f"Error in AutoML train endpoint:\n{trace}")
@@ -534,7 +532,7 @@ async def get_predictor_inference(req: PredictionRequest):
         df_row = pd.DataFrame(input_data)
         
         # Apply dummy encoding
-        df_encoded = pd.get_dummies(df_row, dtype=int)
+        df_encoded = pd.get_dummies(df_row, dtype=int, prefix_sep="=")
         
         # Align with original features list
         df_aligned = df_encoded.reindex(columns=active_features, fill_value=0)
@@ -547,6 +545,8 @@ async def get_predictor_inference(req: PredictionRequest):
         else:
             return {"prediction": str(prediction)}
 
+    except HTTPException:
+        raise
     except Exception as e:
         trace = traceback.format_exc()
         print(f"Error in AutoML predict endpoint:\n{trace}")

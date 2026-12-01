@@ -3,16 +3,15 @@ from fastapi import FastAPI, UploadFile, File, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 import pandas as pd
 import io
+import json
 from groq import Groq
 import sys
 import os
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
-from fastapi import FastAPI, UploadFile, File, HTTPException
-# ... rest of your imports ...
-
 # Import our custom modules
 import shared_state
+from data_utils import sanitize_column_names, looks_like_date, to_datetime, is_numeric, is_id_like, records
 from chatbot import router as chatbot_router
 from studio import router as studio_router
 
@@ -34,13 +33,14 @@ app.include_router(studio_router)
 
 @app.post("/api/upload")
 async def upload_and_clean_data(file: UploadFile = File(...)):
-    if not file.filename.endswith(('.csv', '.xlsx')):
+    filename = (file.filename or "").lower()
+    if not filename.endswith(('.csv', '.xlsx')):
         raise HTTPException(status_code=400, detail="Only CSV or Excel files are allowed.")
-    
+
     try:
         contents = await file.read()
-        
-        if file.filename.endswith('.csv'):
+
+        if filename.endswith('.csv'):
             df = pd.read_csv(io.BytesIO(contents))
         else:
             df = pd.read_excel(io.BytesIO(contents))
@@ -48,27 +48,29 @@ async def upload_and_clean_data(file: UploadFile = File(...)):
         raw_len = int(len(df))
         df = df.drop_duplicates()
         duplicates_pruned = int(raw_len - len(df))
-        df.columns = df.columns.str.strip().str.lower().str.replace(' ', '_').str.replace('-', '_')
-        
+        # SQL-safe snake_case names: "Annual Revenue (M)" -> "annual_revenue_m"
+        df.columns = sanitize_column_names(df.columns)
+
         # Diagnostics: Track raw null values before imputation
         raw_nulls = df.isnull().sum().to_dict()
         total_cells = int(df.size)
         missing_cells = int(sum(raw_nulls.values()))
         missing_percentage = (missing_cells / total_cells * 100) if total_cells > 0 else 0.0
-        
+
+        # Detect date columns from their values (not their names)
+        date_columns = [col for col in df.columns if looks_like_date(df[col])]
+
         for col in df.columns:
-            if 'date' in col.lower():
-                df[col] = pd.to_datetime(df[col], errors='coerce')
-            elif df[col].dtype in ['int64', 'float64']:
+            if col in date_columns:
+                df[col] = to_datetime(df[col]).dt.strftime('%Y-%m-%d')
+            elif is_numeric(df[col]):
                 df[col] = df[col].fillna(df[col].median())
             else:
                 df[col] = df[col].fillna('Unknown')
-                
-        for col in df.select_dtypes(include=['datetime64[ns]']).columns:
-            df[col] = df[col].dt.strftime('%Y-%m-%d')
-            
+
         # SAVE TO SHARED STATE
         shared_state.global_df = df.copy()
+        shared_state.date_columns = date_columns
 
         # Compute full column metrics
         columns_profile = []
@@ -90,11 +92,11 @@ async def upload_and_clean_data(file: UploadFile = File(...)):
             }
             
             # Date/Temporal Columns
-            if 'date' in col.lower() or 'time' in col.lower() or pd.api.types.is_datetime64_any_dtype(df[col]):
+            if col in date_columns:
                 profile["type"] = "date"
                 temporal_candidates.append(col)
                 try:
-                    parsed_dates = pd.to_datetime(df[col], errors='coerce')
+                    parsed_dates = to_datetime(df[col])
                     min_date = parsed_dates.min()
                     max_date = parsed_dates.max()
                     profile["stats"] = {
@@ -106,11 +108,11 @@ async def upload_and_clean_data(file: UploadFile = File(...)):
                     profile["stats"] = {"min": "N/A", "max": "N/A", "range_days": 0}
             
             # Numeric Columns
-            elif df[col].dtype in ['int64', 'float64']:
+            elif is_numeric(df[col]):
                 profile["type"] = "num"
-                
+
                 # Exclude obvious index columns for target candidates
-                if col not in ['id', 'index'] and len(df[col].unique()) > 10:
+                if not is_id_like(df, col) and len(df[col].unique()) > 10:
                     target_candidates.append(col)
                 
                 # IQR outlier check
@@ -178,7 +180,7 @@ async def upload_and_clean_data(file: UploadFile = File(...)):
         health_score = int(max(10, min(100, 100 - missing_penalty - outlier_penalty)))
 
         # Count numerical and categorical columns
-        num_cols = int(sum(1 for col in df.columns if df[col].dtype in ['int64', 'float64']))
+        num_cols = int(sum(1 for col in df.columns if is_numeric(df[col])))
         cat_cols = int(len(df.columns) - num_cols)
 
         kpis = []
@@ -190,7 +192,7 @@ async def upload_and_clean_data(file: UploadFile = File(...)):
 
         try:
             client = Groq(api_key=GROQ_API_KEY)
-            sample_dict = df.head(50).to_dict(orient="records")
+            sample_dict = records(df.head(50))
             insight_prompt = f"""
             You are a Senior Business Intelligence Analyst. Analyze this sample data from an uploaded dataset: {sample_dict}.
             Provide a highly interesting, structured business intelligence executive overview.
@@ -232,6 +234,8 @@ async def upload_and_clean_data(file: UploadFile = File(...)):
                 }
             }
         }
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -240,12 +244,13 @@ async def get_data():
     if shared_state.global_df is None:
         raise HTTPException(status_code=400, detail="Please upload a dataset first.")
     try:
-        # Convert all NaNs and NaTs to None so they are JSON-serializable
-        df_clean = shared_state.global_df.where(pd.notnull(shared_state.global_df), None)
+        # NaN / NaT / inf become None so the response is valid JSON
         return {
-            "columns": list(df_clean.columns),
-            "data": df_clean.to_dict(orient="records")
+            "columns": list(shared_state.global_df.columns),
+            "data": records(shared_state.global_df)
         }
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -258,8 +263,8 @@ async def get_dashboard_layout():
         df = shared_state.global_df
         
         # Profile columns to detect presence of Date, Categorical, and Numerical Columns
-        num_cols = [col for col in df.columns if df[col].dtype in ["int64", "float64"]]
-        date_cols = [col for col in df.columns if 'date' in col.lower() or 'time' in col.lower() or pd.api.types.is_datetime64_any_dtype(df[col])]
+        date_cols = [col for col in df.columns if col in (shared_state.date_columns or [])]
+        num_cols = [col for col in df.columns if is_numeric(df[col]) and col not in date_cols]
         cat_cols = [col for col in df.columns if col not in num_cols and col not in date_cols]
 
         has_dates = len(date_cols) > 0
@@ -272,11 +277,11 @@ async def get_dashboard_layout():
             unique_count = int(df[col].nunique())
             columns_profile.append({
                 "name": col,
-                "type": "numeric" if df[col].dtype in ["int64", "float64"] else "categorical",
+                "type": "date" if col in date_cols else ("numeric" if col in num_cols else "categorical"),
                 "unique_values": unique_count
             })
         
-        sample_data = df.head(10).to_dict(orient="records")
+        sample_data = records(df.head(10))
         
         client = Groq(api_key=GROQ_API_KEY)
         
@@ -293,7 +298,7 @@ async def get_dashboard_layout():
         
         CRITICAL RULES FOR SELECTING COLUMNS:
         1. X-AXIS selection:
-           - For trend charts ("line", "area"), you MUST use a temporal/date column if one exists (type date or column name containing 'date', 'year', 'month', 'time') as the `x_axis`. If no temporal column exists, do not use trend charts.
+           - For trend charts ("line", "area"), you MUST use a column whose profile type is "date" if one exists as the `x_axis`. If no temporal column exists, do not use trend charts.
            - For categorical charts ("bar", "pie", "radar", "treemap", "composed"), the `x_axis` MUST be a categorical column with LOW CARDINALITY (unique_values <= 15). E.g. 'category', 'region', 'gender', 'segment', 'status'. NEVER use continuous numerical columns with high cardinality (unique_values > 15, e.g. float metrics like 'revenue', 'spend', 'profit', 'balance', 'weights') as the `x_axis`.
            - For relationship charts ("scatter"), the `x_axis` MUST be a continuous numerical column (unique_values > 15, e.g. float metrics like 'sales', 'spend', 'income', 'age') so that we can plot a correlation between two numerical variables. NEVER use categorical columns as `x_axis` for a scatter plot.
         2. Y-AXIS selection:
@@ -338,5 +343,7 @@ async def get_dashboard_layout():
         
         layout_data = json.loads(response.choices[0].message.content)
         return layout_data
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
