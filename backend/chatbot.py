@@ -2,6 +2,7 @@
 # "Ask your data": multi-turn chat that plans with an LLM, runs read-only SQL in a sandbox,
 # routes forecast questions to the real forecasting engine, and answers only from results.
 import re
+from datetime import datetime, timezone
 from typing import Literal
 
 import duckdb
@@ -98,7 +99,11 @@ def schema_text(ds: store.Dataset) -> str:
 
 def planner_system_prompt(ds: store.Dataset) -> str:
     roles = ds.profile.get("roles", {})
+    now_utc = datetime.now(timezone.utc)
+    now_local = datetime.now().astimezone()
     return f"""You are a senior data analyst. You answer questions about ONE DuckDB table named "{TABLE}" ({len(ds.df)} rows).
+Right now it is {now_utc:%Y-%m-%d %H:%M} UTC ({now_local:%Y-%m-%d %H:%M} server local time, UTC{now_local:%z}).
+For date or time questions, work out the answer from this and write it as plain text; you cannot run code.
 
 Columns:
 {schema_text(ds)}
@@ -113,7 +118,8 @@ Decide what the user needs and reply with a JSON object:
 
 Rules:
 - intent "forecast" for any question about the future (forecast, predict, next month, projection). Date columns: {roles.get('dates') or 'none'}.
-- intent "chat" only for greetings or questions unrelated to this data.
+- intent "chat" only for greetings or questions unrelated to this data. Keep "reply" short, plain text.
+- Every JSON value must be a literal: never code, expressions or string concatenation.
 - Otherwise intent "query" with ONE read-only SELECT (or WITH) statement on "{TABLE}".
 - Use exact column names from the list. Quote names with double quotes if needed.
 - Date columns are TIMESTAMP: use date_trunc('month', col), strftime(col, '%Y-%m') etc. Order time series chronologically.
@@ -133,7 +139,7 @@ First rows: {sample}
 
 Reply with a JSON object:
 {{
-  "answer": "<2-4 sentences answering the question. Use ONLY numbers that appear in the result; say so if the result is empty>",
+  "answer": "<2-4 sentences answering the question. Use ONLY numbers that appear in the result, rounded for reading (e.g. 4,907,524 or 4.91M; at most 2 decimals); say so if the result is empty>",
   "chart": {{"type": "bar" | "line" | "area" | "scatter" | "none", "x": "<result column>", "y": ["<numeric result column>", ...]}},
   "followups": ["<3 short natural follow-up questions>"]
 }}
@@ -224,6 +230,18 @@ def _forecast_answer(question: str, fc: dict) -> str:
     return text or facts
 
 
+def _friendly_error(raw: str) -> str:
+    """Short, user-facing message instead of the provider's raw error payload."""
+    text = raw.lower()
+    if "api_key" in text or "groq_api_key" in text or "401" in text or "invalid api key" in text:
+        return "The AI key is missing or invalid. Check GROQ_API_KEY in backend/.env."
+    if "429" in text or "rate limit" in text:
+        return "The AI service is busy (rate limit reached). Please wait a moment and try again."
+    if "model_not_found" in text or "does not exist" in text:
+        return "The configured AI model isn't available. Set SQL_MODEL / FAST_MODEL in backend/.env."
+    return "The AI service couldn't answer right now. Please try again."
+
+
 def _empty(intent: str, answer: str, **extra) -> dict:
     return {"intent": intent, "answer": answer, "sql": None, "columns": [], "data": [], "row_count": 0,
             "chart": {"type": "none"}, "followups": [], **extra}
@@ -238,8 +256,11 @@ def chat(dataset_id: str, req: ChatRequest):
                 {"role": "user", "content": question}]
     try:
         plan = llm.complete_json(messages, model=config.SQL_MODEL, temperature=0)
+    except llm.BadModelOutput:
+        return _empty("chat", "Sorry, I couldn't work that one out. Try rephrasing the question.")
     except llm.LLMUnavailable as e:
-        raise HTTPException(status_code=503, detail=f"The AI service is unavailable: {e}")
+        print(f"LLM error: {e}")
+        raise HTTPException(status_code=503, detail=_friendly_error(str(e)))
 
     intent = plan.get("intent", "query")
 
