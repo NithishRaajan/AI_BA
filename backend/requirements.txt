@@ -1,0 +1,12 @@
+fastapi==0.136.1
+uvicorn==0.47.0
+python-multipart==0.0.29
+pydantic==2.13.4
+pandas==3.0.3
+numpy==2.4.6
+openpyxl==3.1.5
+duckdb==1.5.2
+groq==1.2.0
+scikit-learn==1.8.0
+statsmodels==0.14.6
+streamlit==1.57.0
