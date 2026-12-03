@@ -57,6 +57,17 @@ npm run dev
 
 Open http://localhost:3000.
 
+## Checks and CI
+
+Run these before pushing (GitHub Actions runs the same checks on every push and pull request, see `.github/workflows/ci.yml`):
+
+```bash
+venv\Scripts\python backend/tests/check_api.py   # end-to-end API checks with a fake LLM, no API key needed
+cd frontend
+npx tsc --noEmit -p .
+npx eslint .
+```
+
 ## API overview
 
 | Method | Path | Purpose |
