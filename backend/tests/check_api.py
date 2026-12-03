@@ -1,0 +1,167 @@
+# End-to-end API checks with a fake LLM (no network calls, no API key needed).
+# Run from the repo root:  venv/Scripts/python backend/tests/check_api.py   (exit code 1 on any failure)
+import io, json, os, sys, tempfile, time, types, warnings
+warnings.filterwarnings("ignore")
+BACKEND = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, BACKEND); os.chdir(BACKEND)
+os.environ["DATA_DIR"] = tempfile.mkdtemp(prefix="asyst_test_")
+os.environ["GROQ_API_KEY"] = "test-key"
+
+import numpy as np, pandas as pd
+import llm
+
+FAKE = []          # queued replies for llm.complete
+CALLS = []
+def fake_complete(messages, model=None, temperature=0.2, json_mode=False):
+    CALLS.append(messages)
+    if FAKE:
+        r = FAKE.pop(0)
+        if isinstance(r, Exception):
+            raise r
+        return r
+    return '{}' if json_mode else "Narrative."
+llm.complete = fake_complete
+
+import main
+from fastapi.testclient import TestClient
+client = TestClient(main.app, raise_server_exceptions=True)
+
+ok_count = []
+def check(name, ok, info=""):
+    ok_count.append(bool(ok)); print(f"{'PASS' if ok else 'FAIL'}  {name}  {str(info)[:160]}")
+
+# --- realistic sample: 2 years of daily orders with weekly + yearly seasonality and a regional drop
+rng = np.random.default_rng(1)
+days = pd.date_range("2024-01-01", "2025-12-31", freq="D")
+rows = []
+for d in days:
+    for _ in range(rng.integers(3, 7)):
+        region = rng.choice(["North", "South", "East", "West"], p=[.3, .25, .25, .2])
+        cat = rng.choice(["Electronics", "Furniture", "Office"])
+        units = int(rng.integers(1, 10))
+        price = {"Electronics": 250, "Furniture": 400, "Office": 30}[cat] * rng.uniform(.8, 1.2)
+        season = 1 + .3 * np.sin(2 * np.pi * d.dayofyear / 365) + (.2 if d.dayofweek < 5 else -.2)
+        if region == "West" and d >= pd.Timestamp("2025-12-01"):
+            season *= .4  # the story the driver analysis should find
+        rows.append({"Order ID": f"O{len(rows):06d}", "Order Date": d.strftime("%d/%m/%Y"), "Region": region,
+                     "Category": cat, "Units": units, "Unit Price": round(price, 2),
+                     "Sales": round(units * price * season, 2), "Customer Email": f"c{rng.integers(1000)}@x.com",
+                     "Discount": None if rng.random() < .3 else round(rng.uniform(0, .3), 2)})
+df = pd.DataFrame(rows)
+buf = io.BytesIO(); df.to_csv(buf, index=False); buf.seek(0)
+
+t = time.time()
+FAKE[:] = []  # summary narration -> "Narrative."
+r = client.post("/api/datasets", files={"file": ("orders.csv", buf, "text/csv")})
+check("upload", r.status_code == 200, f"{r.status_code} in {time.time() - t:.1f}s")
+ds = r.json(); did = ds["id"]
+roles = ds["profile"]["roles"]
+check("roles detected", roles["dates"] == ["order_date"] and roles["default_metric"] == "sales"
+      and "region" in roles["dimensions"], roles)
+col = {c["name"]: c["role"] for c in ds["profile"]["columns"]}
+check("id/text roles", col["order_id"] == "id" and col["customer_email"] in ("text", "id"), col)
+check("missing kept (not imputed)", ds["profile"]["missing_percentage"] > 0 and any(c["name"] == "discount" and c["null_count"] > 0 for c in ds["profile"]["columns"]))
+check("insight cards", len(ds["profile"]["insights"]) >= 3, [c["title"] for c in ds["profile"]["insights"]])
+check("summary stored", ds["insight"] == "Narrative.")
+
+check("list datasets", client.get("/api/datasets").json()[0]["id"] == did)
+r = client.get(f"/api/datasets/{did}/rows", params={"limit": 5, "sort": "sales", "desc": True})
+check("rows paging + sort", r.status_code == 200 and len(r.json()["rows"]) == 5 and r.json()["rows"][0]["sales"] >= r.json()["rows"][1]["sales"])
+check("unknown dataset -> 404", client.get("/api/datasets/aaaaaaaaaaaa").status_code == 404)
+check("bad id -> 404", client.get("/api/datasets/..%2F..").status_code == 404)
+
+# aggregation
+r = client.post(f"/api/datasets/{did}/aggregate", json={"x": "order_date", "y": "sales", "agg": "sum", "chart_type": "line"})
+j = r.json(); check("aggregate time (auto month)", r.status_code == 200 and j["grain"] == "month" and len(j["data"]) == 24, (j.get("grain"), len(j.get("data", []))))
+r = client.post(f"/api/datasets/{did}/aggregate", json={"x": "region", "y": "sales", "agg": "mean", "breakdown": "category"})
+j = r.json(); check("aggregate category + breakdown", r.status_code == 200 and len(j["series"]) == 3 and len(j["data"]) == 4, j.get("series"))
+r = client.post(f"/api/datasets/{did}/aggregate", json={"x": "units", "y": "sales", "chart_type": "scatter"})
+check("scatter sample", r.status_code == 200 and len(r.json()["data"]) == 2000)
+r = client.post(f"/api/datasets/{did}/aggregate", json={"x": "region", "y": "category", "agg": "sum"})
+check("non-numeric y -> 400", r.status_code == 400, r.text)
+r = client.post(f"/api/datasets/{did}/aggregate", json={"x": "customer_email", "agg": "count", "limit": 10})
+j = r.json(); check("high-cardinality x truncated + Other", r.status_code == 200 and j["truncated"] and j["data"][-1]["x"] == "Other", j.get("truncated"))
+
+# dashboard: AI proposal with one invalid chart, rest filled by rules
+FAKE[:] = [json.dumps({"charts": [
+    {"title": "Sales trend", "chart_type": "line", "x": "order_date", "y": "sales", "agg": "sum", "breakdown": ""},
+    {"title": "Bad", "chart_type": "line", "x": "region", "y": "sales", "agg": "sum"},
+]})]
+r = client.get(f"/api/datasets/{did}/dashboard"); j = r.json()
+check("dashboard 4 charts, invalid dropped", r.status_code == 200 and len(j["charts"]) == 4 and j["source"] == "ai"
+      and all(c["title"] != "Bad" for c in j["charts"]), [c["title"] for c in j.get("charts", [])])
+FAKE[:] = [llm.LLMUnavailable("offline")]
+r = client.get(f"/api/datasets/{did}/dashboard")
+check("dashboard works without AI", r.status_code == 200 and len(r.json()["charts"]) == 4 and r.json()["source"] == "rules")
+
+# forecast
+t = time.time()
+r = client.post(f"/api/datasets/{did}/forecast", json={"date_column": "order_date", "metric": "sales", "grain": "month", "horizon": 6})
+j = r.json()
+check("forecast monthly", r.status_code == 200 and len(j["forecast"]) == 6 and j["forecast"][0]["x"] == "2026-01"
+      and all(f["lower"] <= f["value"] <= f["upper"] for f in j["forecast"]), f"{j.get('method')} | backtest {j.get('backtest')} | {time.time() - t:.1f}s")
+r = client.post(f"/api/datasets/{did}/forecast", json={"date_column": "order_date", "metric": "sales", "grain": "week"})
+j = r.json(); check("forecast weekly", r.status_code == 200 and len(j["forecast"]) == 8, f"{j.get('method')} | {j.get('backtest')}")
+r = client.post(f"/api/datasets/{did}/forecast", json={"date_column": "region", "metric": "sales"})
+check("forecast non-date -> 400", r.status_code == 400)
+
+# drivers: should find the West drop in Dec 2025
+r = client.post(f"/api/datasets/{did}/drivers", json={"date_column": "order_date", "metric": "sales", "grain": "month"})
+j = r.json()
+top = j.get("top_drivers", [{}])[0]
+check("drivers finds West drop", r.status_code == 200 and j["current"]["label"] == "2025-12" and any(d["dimension"] == "region" and d["value"] == "West" and d["delta"] < 0 for d in j["top_drivers"]),
+      f"change={j.get('change_pct'):.1f}% drivers={[(d['value'], round(d['delta'])) for d in j['top_drivers']]}")
+
+# chat: query with history
+FAKE[:] = [json.dumps({"intent": "query", "sql": "SELECT region, SUM(sales) AS total_sales FROM data GROUP BY 1 ORDER BY 2 DESC"}),
+           json.dumps({"answer": "North leads.", "chart": {"type": "bar", "x": "region", "y": ["total_sales"]}, "followups": ["a", "b"]})]
+r = client.post(f"/api/datasets/{did}/chat", json={"question": "sales by region", "history": [
+    {"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello", "sql": "SELECT 1"}]})
+j = r.json()
+check("chat query + chart", r.status_code == 200 and j["chart"]["type"] == "bar" and len(j["data"]) == 4 and j["sql"].startswith("SELECT"), j.get("chart"))
+check("chat sends history", any("SQL used: SELECT 1" in m["content"] for m in CALLS[-2] if isinstance(m, dict)))
+# chat: forecast intent goes to the ETS engine
+FAKE[:] = [json.dumps({"intent": "forecast", "forecast": {"metric": "sales", "agg": "sum", "date_column": "order_date", "grain": "month", "horizon": 3}})]
+r = client.post(f"/api/datasets/{did}/chat", json={"question": "forecast sales"}); j = r.json()
+check("chat forecast intent", r.status_code == 200 and j["chart"]["type"] == "forecast" and len(j["forecast"]["forecast"]) == 3, j.get("answer", "")[:80])
+# chat: sandbox still blocks file access
+FAKE[:] = [json.dumps({"intent": "query", "sql": "SELECT * FROM read_text('../README.md')"}),
+           json.dumps({"intent": "query", "sql": "SELECT * FROM read_text('../README.md')"})]
+r = client.post(f"/api/datasets/{did}/chat", json={"question": "x"})
+check("chat sandbox blocks files", r.status_code == 200 and r.json()["data"] == [] and "Asyst" not in r.text)
+FAKE[:] = [llm.LLMUnavailable("no key")]
+check("chat AI offline -> 503", client.post(f"/api/datasets/{did}/chat", json={"question": "x"}).status_code == 503)
+
+# regression + AutoML
+r = client.post(f"/api/datasets/{did}/regression", json={}); j = r.json()
+check("regression", r.status_code == 200 and j["target"] == "sales" and j["effects"], f"R2={j.get('final', {}) and j['final']['r_squared']:.3f} top={j['effects'][0]['feature'] if j.get('effects') else None}" if r.status_code == 200 else r.text)
+t = time.time()
+r = client.post(f"/api/datasets/{did}/ml/train", json={"target": "sales"}); j = r.json()
+check("automl regression", r.status_code == 200 and j["task"] == "regression" and j["simulator"], f"best={j.get('best')} score={j['leaderboard'][0]['score']:.3f} top={[f['feature'] for f in j['importances'][:3]]} {time.time() - t:.1f}s" if r.status_code == 200 else r.text)
+inputs = {f["name"]: (f["median"] if f["type"] == "numeric" else f["mode"]) for f in j.get("simulator", [])}
+r = client.post(f"/api/datasets/{did}/ml/predict", json={"inputs": inputs})
+check("predict", r.status_code == 200 and isinstance(r.json()["prediction"], float), r.text)
+r = client.post(f"/api/datasets/{did}/ml/train", json={"target": "region"}); j = r.json()
+check("automl classification", r.status_code == 200 and j["task"] == "classification", j.get("best") if r.status_code == 200 else r.text)
+r = client.post(f"/api/datasets/{did}/ml/predict", json={"inputs": {}})
+check("predict probabilities", r.status_code == 200 and "probabilities" in r.json(), r.text[:120])
+
+# persistence: drop cache, load from Parquet
+import store
+store._cache.clear()
+r = client.get(f"/api/datasets/{did}")
+check("reload from disk", r.status_code == 200 and r.json()["rows"] == ds["rows"])
+r = client.post(f"/api/datasets/{did}/aggregate", json={"x": "order_date", "y": "sales", "chart_type": "line"})
+check("dates survive Parquet", r.status_code == 200 and r.json()["x_kind"] == "time")
+
+# small / awkward files
+r = client.post("/api/datasets", files={"file": ("tiny.CSV", io.BytesIO(b"name,score\nA,1\nB,2\n"), "text/csv")})
+check("tiny upper-case CSV", r.status_code == 200, r.text[:120])
+r = client.post("/api/datasets", files={"file": ("bad.txt", io.BytesIO(b"x"), "text/plain")})
+check("bad extension -> 400", r.status_code == 400)
+r = client.post("/api/datasets", files={"file": ("empty.csv", io.BytesIO(b"a,b\n"), "text/csv")})
+check("empty file -> 400", r.status_code == 400, r.text[:100])
+check("delete", client.delete(f"/api/datasets/{did}").status_code == 200 and client.get(f"/api/datasets/{did}").status_code == 404)
+
+print(f"\n{sum(ok_count)}/{len(ok_count)} checks passed")
+sys.exit(0 if all(ok_count) else 1)
