@@ -19,7 +19,7 @@ You can reorder, add or delete items at any time; the daily task always takes th
 ## Phase 1: Safety net (make daily changes safe)
 
 - [x] **1. GitHub Actions CI.** Workflow that installs `backend/requirements.txt`, runs `backend/tests/check_api.py`, and runs `npm ci`, `tsc --noEmit` and `eslint` in `frontend/` on every push and pull request. _(done 2026-12-03)_
-- [ ] **2. Unit tests for the analytics engine.** Add `pytest` and focused tests for `analytics.aggregate`, `forecast`, `drivers` and `profiling.clean` (date detection, missing values, ID detection) with small hand-made DataFrames.
+- [x] **2. Unit tests for the analytics engine.** Add `pytest` and focused tests for `analytics.aggregate`, `forecast`, `drivers` and `profiling.clean` (date detection, missing values, ID detection) with small hand-made DataFrames. _(done 2026-12-04)_
 - [ ] **3. One-command start.** `docker-compose.yml` (backend + frontend) and a `start.ps1` script that starts both locally; document both in the README.
 
 ## Phase 2: Trust and data quality

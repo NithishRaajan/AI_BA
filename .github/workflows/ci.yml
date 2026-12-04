@@ -36,6 +36,9 @@ jobs:
           PYTHONIOENCODING: utf-8
         run: python backend/tests/check_api.py
 
+      - name: Run analytics unit tests
+        run: python -m pytest backend/tests -q
+
   frontend:
     name: Frontend types and lint
     runs-on: ubuntu-latest

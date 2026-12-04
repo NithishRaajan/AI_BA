@@ -63,6 +63,7 @@ Run these before pushing (GitHub Actions runs the same checks on every push and 
 
 ```bash
 venv\Scripts\python backend/tests/check_api.py   # end-to-end API checks with a fake LLM, no API key needed
+venv\Scripts\python -m pytest backend/tests   # unit tests for the analytics engine and file cleaning
 cd frontend
 npx tsc --noEmit -p .
 npx eslint .
