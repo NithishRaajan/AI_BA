@@ -1,0 +1,33 @@
+# Start Asyst with one command:  docker compose up --build
+# Then open http://localhost:3000  (API on http://localhost:8000).
+# Put GROQ_API_KEY in backend/.env for chat and AI summaries; everything else works without it.
+
+services:
+  backend:
+    build: ./backend
+    ports:
+      - "8000:8000"
+    env_file:
+      - path: backend/.env
+        required: false
+    environment:
+      DATA_DIR: /data
+    volumes:
+      - asyst-data:/data
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        # The browser calls the API directly, so this is the host-side address.
+        NEXT_PUBLIC_API_URL: http://localhost:8000
+    ports:
+      - "3000:3000"
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  asyst-data:

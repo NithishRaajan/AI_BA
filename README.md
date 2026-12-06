@@ -20,9 +20,33 @@ Upload a CSV or Excel file and Asyst will:
 | `backend/studio.py` | Regression and AutoML |
 | `backend/store.py` | Per-upload dataset store (Parquet + JSON in `backend/data/`) |
 | `backend/profiling.py` | File reading, cleaning and column profiling |
+| `docker-compose.yml`, `start.ps1` | One-command start with Docker, or locally on Windows |
 | `app.py` | The original Streamlit prototype (not used by the new app) |
 
-## Setup
+## Quick start
+
+Pick one. Both serve the app on http://localhost:3000 and the API on http://localhost:8000.
+For chat and AI summaries, first copy `backend\.env.example` to `backend\.env` and put your Groq API key in it.
+
+**Docker** (nothing else to install):
+
+```bash
+docker compose up --build
+```
+
+Uploads are kept in the `asyst-data` Docker volume. Stop with `Ctrl+C`, or `docker compose down` (add `-v` to also delete the uploads).
+
+**Windows, without Docker** (Python 3.12 and Node 20+ on PATH):
+
+```powershell
+.\start.ps1
+```
+
+The first run creates `venv`, installs the backend and frontend dependencies, then starts both; `Ctrl+C` stops both.
+Use `.\start.ps1 -Install` to reinstall dependencies, or `-BackendPort 8001 -FrontendPort 3001` to change ports.
+If PowerShell blocks the script, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once.
+
+## Manual setup
 
 ### 1. Backend (Python 3.12)
 
@@ -59,7 +83,7 @@ Open http://localhost:3000.
 
 ## Checks and CI
 
-Run these before pushing (GitHub Actions runs the same checks on every push and pull request, see `.github/workflows/ci.yml`):
+Run these before pushing (GitHub Actions runs the same checks, plus a Docker image build, on every push and pull request, see `.github/workflows/ci.yml`):
 
 ```bash
 venv\Scripts\python backend/tests/check_api.py   # end-to-end API checks with a fake LLM, no API key needed
