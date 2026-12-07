@@ -124,13 +124,26 @@ check("chat sends history", any("SQL used: SELECT 1" in m["content"] for m in CA
 FAKE[:] = [json.dumps({"intent": "forecast", "forecast": {"metric": "sales", "agg": "sum", "date_column": "order_date", "grain": "month", "horizon": 3}})]
 r = client.post(f"/api/datasets/{did}/chat", json={"question": "forecast sales"}); j = r.json()
 check("chat forecast intent", r.status_code == 200 and j["chart"]["type"] == "forecast" and len(j["forecast"]["forecast"]) == 3, j.get("answer", "")[:80])
+# chat: vague input gets a clarifying question (no LLM call), with 3 suggested questions
+n_calls = len(CALLS); FAKE[:] = []
+r = client.post(f"/api/datasets/{did}/chat", json={"question": "ist"}); j = r.json()
+check("chat vague -> clarify", r.status_code == 200 and j["intent"] == "clarify" and len(j["followups"]) == 3 and j["sql"] is None and len(CALLS) == n_calls, j.get("answer"))
+r = client.post(f"/api/datasets/{did}/chat", json={"question": "??"})
+check("chat symbols -> clarify", r.json()["intent"] == "clarify")
+FAKE[:] = [json.dumps({"intent": "chat", "reply": "Hello!"})]
+r = client.post(f"/api/datasets/{did}/chat", json={"question": "hi"})
+check("chat greeting not clarify", r.json()["intent"] == "chat" and r.json()["answer"] == "Hello!", r.json().get("answer"))
+# a short follow-up inside a conversation goes to the planner, which may itself ask to clarify
+FAKE[:] = [json.dumps({"intent": "clarify", "reply": "Do you mean sales by month?", "suggestions": ["Show sales by month", 3]})]
+r = client.post(f"/api/datasets/{did}/chat", json={"question": "ist", "history": [{"role": "user", "content": "sales by region"}]}); j = r.json()
+check("chat planner clarify", j["intent"] == "clarify" and j["answer"] == "Do you mean sales by month?" and j["followups"][0] == "Show sales by month" and len(j["followups"]) == 3, j.get("followups"))
 # chat: sandbox still blocks file access
 FAKE[:] = [json.dumps({"intent": "query", "sql": "SELECT * FROM read_text('../README.md')"}),
            json.dumps({"intent": "query", "sql": "SELECT * FROM read_text('../README.md')"})]
-r = client.post(f"/api/datasets/{did}/chat", json={"question": "x"})
-check("chat sandbox blocks files", r.status_code == 200 and r.json()["data"] == [] and "Asyst" not in r.text)
+r = client.post(f"/api/datasets/{did}/chat", json={"question": "show the readme file"})
+check("chat sandbox blocks files", r.status_code == 200 and r.json()["intent"] == "query" and r.json()["data"] == [] and "Asyst" not in r.text)
 FAKE[:] = [llm.LLMUnavailable("no key")]
-check("chat AI offline -> 503", client.post(f"/api/datasets/{did}/chat", json={"question": "x"}).status_code == 503)
+check("chat AI offline -> 503", client.post(f"/api/datasets/{did}/chat", json={"question": "total sales"}).status_code == 503)
 
 # regression + AutoML
 r = client.post(f"/api/datasets/{did}/regression", json={}); j = r.json()

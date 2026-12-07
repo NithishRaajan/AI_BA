@@ -2,6 +2,7 @@
 
 Newest first. The daily upgrade task adds one line per day.
 
+- **2026-12-07** — Ask AI now asks back when a question is unclear: vague input like "ist" or "??" gets a short clarifying question with 3 clickable suggested questions instead of a guessed SQL query (new `clarify` chat intent; obvious cases are caught without calling the AI).
 - **2026-12-06** — One-command start: `docker compose up --build` runs the whole app in Docker (uploads kept in a volume), and `.\start.ps1` sets up and starts backend + frontend together on Windows. CI now also builds the Docker images. README has a new Quick start section.
 - **2026-12-04** — Added 29 pytest unit tests for the analytics engine (charts aggregation, forecasting, change drivers) and file cleaning (date, missing-value and ID detection); CI now runs them too. New dev dependency: `pytest`.
 - **2026-12-03** — Added GitHub Actions CI: every push and pull request now runs the backend API checks plus TypeScript and ESLint on the frontend.

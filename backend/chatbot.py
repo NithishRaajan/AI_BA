@@ -110,14 +110,17 @@ Columns:
 
 Decide what the user needs and reply with a JSON object:
 {{
-  "intent": "query" | "forecast" | "chat",
+  "intent": "query" | "forecast" | "chat" | "clarify",
   "sql": "<DuckDB SELECT query when intent is query, else empty>",
   "forecast": {{"metric": "<numeric column or null>", "agg": "sum" | "mean" | "count", "date_column": "<date column>", "grain": "day" | "week" | "month" | "quarter" | "year" | null, "horizon": <int or null>}},
-  "reply": "<short answer when intent is chat, else empty>"
+  "reply": "<short answer when intent is chat, or ONE short clarifying question when intent is clarify, else empty>",
+  "suggestions": ["<when intent is clarify: 3 concrete questions about this data the user may have meant, else empty>"]
 }}
 
 Rules:
 - intent "forecast" for any question about the future (forecast, predict, next month, projection). Date columns: {roles.get('dates') or 'none'}.
+- intent "clarify" when the message is too vague to answer (e.g. one unclear word, a typo, "data", "numbers") and the
+  previous turns don't make it clear. Ask one short question and suggest 3 concrete questions using real column names.
 - intent "chat" only for greetings or questions unrelated to this data. Keep "reply" short, plain text.
 - Every JSON value must be a literal: never code, expressions or string concatenation.
 - Otherwise intent "query" with ONE read-only SELECT (or WITH) statement on "{TABLE}".
@@ -242,6 +245,42 @@ def _friendly_error(raw: str) -> str:
     return "The AI service couldn't answer right now. Please try again."
 
 
+_GREETINGS = {"hi", "hey", "hello", "yo", "hii", "hiya", "thanks", "thx", "ok", "okay", "bye", "help"}
+
+
+def is_vague(question: str, ds: store.Dataset, has_history: bool) -> bool:
+    """Cheap pre-check for input that can't be a data question (e.g. "ist", "??", "x").
+
+    Only for the first message: in a conversation a short reply like "why" or "East" can be a real follow-up.
+    """
+    if has_history:
+        return False
+    text = question.strip().lower()
+    words = re.findall(r"[^\W_]+", text)
+    if not words:
+        return True  # only punctuation / symbols
+    if len(words) > 1 or len(words[0]) > 3 or words[0] in _GREETINGS or words[0].isdigit():
+        return False
+    word = words[0]
+    known = {str(c).lower() for c in ds.df.columns}
+    for c in ds.profile.get("columns", []):
+        known.update(str(t["value"]).lower() for t in c.get("stats", {}).get("top", []))
+    return word not in known
+
+
+def _clarify(ds: store.Dataset, question: str, reply: str | None = None, suggestions=None) -> dict:
+    picked = [s.strip() for s in (suggestions or []) if isinstance(s, str) and s.strip()]
+    for s in ds.profile.get("suggested_questions", []):
+        if len(picked) >= 3:
+            break
+        if s not in picked:
+            picked.append(s)
+    text = (reply or "").strip() if isinstance(reply, str) else ""
+    text = text or (f"I'm not sure what you mean by \"{question.strip()[:60]}\". "
+                    "What would you like to know about this data? For example:")
+    return _empty("clarify", text, followups=picked[:3])
+
+
 def _empty(intent: str, answer: str, **extra) -> dict:
     return {"intent": intent, "answer": answer, "sql": None, "columns": [], "data": [], "row_count": 0,
             "chart": {"type": "none"}, "followups": [], **extra}
@@ -252,6 +291,8 @@ def _empty(intent: str, answer: str, **extra) -> dict:
 def chat(dataset_id: str, req: ChatRequest):
     ds = store.get(dataset_id)
     question = mask_pii(req.question)
+    if is_vague(question, ds, bool(req.history)):
+        return _clarify(ds, question)
     messages = [{"role": "system", "content": planner_system_prompt(ds)}, *_history_messages(req.history),
                 {"role": "user", "content": question}]
     try:
@@ -263,6 +304,9 @@ def chat(dataset_id: str, req: ChatRequest):
         raise HTTPException(status_code=503, detail=_friendly_error(str(e)))
 
     intent = plan.get("intent", "query")
+
+    if intent == "clarify":
+        return _clarify(ds, question, plan.get("reply"), plan.get("suggestions"))
 
     if intent == "chat":
         return _empty("chat", plan.get("reply") or "Ask me anything about this dataset.",

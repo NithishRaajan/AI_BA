@@ -141,7 +141,7 @@ export interface ChatChart {
 }
 
 export interface ChatResponse {
-  intent: "query" | "forecast" | "chat";
+  intent: "query" | "forecast" | "chat" | "clarify";
   answer: string;
   sql: string | null;
   error?: string;

@@ -3,7 +3,7 @@
 Upload a CSV or Excel file and Asyst will:
 
 - **Profile and clean it.** Detects dates, numbers, categories and IDs from the values themselves, removes duplicates and keeps missing values honest instead of guessing them.
-- **Answer questions in plain English.** A planner turns your question into one read-only SQL query, runs it in a locked-down DuckDB sandbox, fixes its own SQL once if it fails, and answers only from the real result. You can open the SQL under every answer. Follow-up questions remember the conversation.
+- **Answer questions in plain English.** A planner turns your question into one read-only SQL query, runs it in a locked-down DuckDB sandbox, fixes its own SQL once if it fails, and answers only from the real result. You can open the SQL under every answer. Follow-up questions remember the conversation, and when a question is too vague to answer (say, one unclear word) it asks what you meant and suggests three questions to pick from.
 - **Explain why numbers moved.** Compares the latest full period with the one before and ranks the segments (region, product, …) that pushed the total up or pulled it down.
 - **Forecast.** Tries several exponential-smoothing models plus a seasonal baseline, picks the one that best predicted your recent history, and shows an 80% likely range and its measured accuracy.
 - **Build dashboards.** An AI-picked dashboard (validated against your columns, with rule-based fallback) and a chart builder where all grouping runs on the server.

@@ -2,7 +2,7 @@
 
 import { Suspense, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { ArrowUp, Code2, RotateCcw, Sparkles, Table2 } from "lucide-react";
+import { ArrowUp, CornerDownRight, Code2, RotateCcw, Sparkles, Table2 } from "lucide-react";
 
 import { useDataset } from "@/components/app/dataset-context";
 import { ChartCard } from "@/components/charts/chart-card";
@@ -125,7 +125,8 @@ function Chat() {
     if (messages.length) window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "smooth" });
   }, [messages, busy]);
 
-  const lastFollowups = [...messages].reverse().find((m) => m.response)?.response?.followups ?? [];
+  const lastResponse = [...messages].reverse().find((m) => m.response)?.response;
+  const lastFollowups = lastResponse && lastResponse.intent !== "clarify" ? lastResponse.followups : [];
   const suggestions = messages.length === 0 ? ds.profile.suggested_questions : lastFollowups;
 
   return (
@@ -166,7 +167,21 @@ function Chat() {
                   <p key={j}>{para}</p>
                 ))}
               </div>
-              {m.response && <AnswerVisual r={m.response} />}
+              {m.response?.intent === "clarify" ? (
+                <ul className="flex flex-col gap-1.5" aria-label="Suggested questions">
+                  {m.response.followups.map((s) => (
+                    <li key={s}>
+                      <button type="button" onClick={() => send(s)} disabled={busy}
+                        className="flex w-full items-center gap-2 rounded-lg bg-card px-3 py-2 text-left text-sm ring-1 ring-border transition-colors hover:ring-primary/40 disabled:opacity-50">
+                        <CornerDownRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                        {s}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                m.response && <AnswerVisual r={m.response} />
+              )}
             </div>
           )
         )}
