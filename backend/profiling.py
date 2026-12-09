@@ -1,6 +1,8 @@
 # backend/profiling.py
 # Reads an uploaded file, cleans it lightly (without inventing values) and builds a data profile.
+import csv
 import io
+import re
 
 import numpy as np
 import pandas as pd
@@ -11,15 +13,80 @@ from data_utils import (
 )
 
 
-def read_upload(filename: str, contents: bytes) -> pd.DataFrame:
-    name = filename.lower()
+CSV_DELIMITERS = (",", ";", "\t", "|")
+DELIMITER_NAMES = {",": "comma", ";": "semicolon", "\t": "tab", "|": "pipe"}
+_DECIMAL_COMMA = re.compile(r"^-?\d+(,\d+)?$")
+
+
+def decode_text(contents: bytes) -> tuple[str, str]:
+    """Decode CSV bytes: UTF-8 (with or without BOM) first, then Windows-1252, then Latin-1 (never fails)."""
+    for encoding in ("utf-8-sig", "cp1252", "latin-1"):
+        try:
+            return contents.decode(encoding), ("utf-8" if encoding == "utf-8-sig" else encoding)
+        except UnicodeDecodeError:
+            continue
+    return contents.decode("latin-1", errors="replace"), "latin-1"
+
+
+def detect_delimiter(text: str) -> str:
+    """Pick the delimiter that splits the first lines into the same (largest) number of columns."""
+    lines = [line for line in text.splitlines()[:50] if line.strip()]
+    if not lines:
+        return ","
+    best, best_score = ",", (0.0, 0)
+    for delim in CSV_DELIMITERS:
+        widths = [len(row) for row in csv.reader(lines, delimiter=delim)]
+        header = widths[0]
+        if header < 2:
+            continue
+        consistency = sum(w == header for w in widths) / len(widths)
+        score = (round(consistency, 2), header)
+        if score > best_score:
+            best, best_score = delim, score
+    return best
+
+
+def _fix_decimal_commas(df: pd.DataFrame) -> pd.DataFrame:
+    """Semicolon files often write numbers as 1,5: convert text columns where every value looks like that."""
+    for col in df.columns:
+        if pd.api.types.is_numeric_dtype(df[col]) or pd.api.types.is_datetime64_any_dtype(df[col]):
+            continue
+        values = df[col].dropna().astype(str).str.strip()
+        if len(values) and values.str.match(_DECIMAL_COMMA).all() and values.str.contains(",").any():
+            df[col] = pd.to_numeric(df[col].astype(str).str.replace(",", ".", regex=False), errors="coerce")
+    return df
+
+
+def excel_sheets(contents: bytes) -> list[str]:
     try:
-        if name.endswith(".csv"):
-            return pd.read_csv(io.BytesIO(contents), encoding_errors="replace")
-        if name.endswith(".xlsx"):
-            return pd.read_excel(io.BytesIO(contents))
+        return [str(name) for name in pd.ExcelFile(io.BytesIO(contents)).sheet_names]
     except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Could not read the file: {e}")
+        raise HTTPException(status_code=400, detail=f"Could not read the Excel file: {e}")
+
+
+def read_upload(filename: str, contents: bytes, sheet: str | None = None) -> tuple[pd.DataFrame, dict]:
+    """Read a CSV or Excel upload. Returns the DataFrame and how it was read (shown on the Data page)."""
+    name = filename.lower()
+    if name.endswith(".csv"):
+        try:
+            text, encoding = decode_text(contents)
+            delimiter = detect_delimiter(text)
+            df = pd.read_csv(io.StringIO(text), sep=delimiter)
+            if delimiter == ";":
+                df = _fix_decimal_commas(df)
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"Could not read the file: {e}")
+        return df, {"format": "csv", "encoding": encoding, "delimiter": DELIMITER_NAMES[delimiter]}
+    if name.endswith(".xlsx"):
+        sheets = excel_sheets(contents)
+        if sheet is not None and sheet not in sheets:
+            raise HTTPException(status_code=400, detail=f"Sheet '{sheet}' not found. Sheets in this file: {', '.join(sheets)}.")
+        chosen = sheet if sheet is not None else sheets[0]
+        try:
+            df = pd.read_excel(io.BytesIO(contents), sheet_name=chosen)
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"Could not read the file: {e}")
+        return df, {"format": "xlsx", "sheet": chosen, "sheets": sheets}
     raise HTTPException(status_code=400, detail="Only CSV or Excel (.xlsx) files are allowed.")
 
 

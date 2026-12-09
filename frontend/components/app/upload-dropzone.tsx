@@ -2,9 +2,10 @@
 
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { FileSpreadsheet, Loader2, UploadCloud } from "lucide-react";
+import { FileSpreadsheet, Loader2, Sheet, UploadCloud } from "lucide-react";
 
 import { ErrorNote } from "@/components/app/states";
+import { Button } from "@/components/ui/button";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
@@ -16,6 +17,21 @@ export function UploadDropzone({ compact = false }: { compact?: boolean }) {
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Excel file with several sheets, waiting for the user to pick one
+  const [picking, setPicking] = useState<{ file: File; sheets: string[] } | null>(null);
+
+  const upload = async (file: File, sheet?: string) => {
+    setPicking(null);
+    setError(null);
+    setBusy(sheet ? `${file.name} (${sheet})` : file.name);
+    try {
+      const ds = await api.upload(file, sheet);
+      router.push(`/d/${ds.id}`);
+    } catch (e) {
+      setError((e as Error).message);
+      setBusy(null);
+    }
+  };
 
   const handleFile = async (file: File | undefined) => {
     if (!file) return;
@@ -23,15 +39,24 @@ export function UploadDropzone({ compact = false }: { compact?: boolean }) {
       setError("Please choose a .csv or .xlsx file.");
       return;
     }
-    setError(null);
-    setBusy(file.name);
-    try {
-      const ds = await api.upload(file);
-      router.push(`/d/${ds.id}`);
-    } catch (e) {
-      setError((e as Error).message);
-      setBusy(null);
+    if (/\.xlsx$/i.test(file.name)) {
+      setError(null);
+      setPicking(null);
+      setBusy(file.name);
+      try {
+        const { sheets } = await api.sheets(file);
+        if (sheets.length > 1) {
+          setBusy(null);
+          setPicking({ file, sheets });
+          return;
+        }
+      } catch (e) {
+        setError((e as Error).message);
+        setBusy(null);
+        return;
+      }
     }
+    await upload(file);
   };
 
   return (
@@ -85,6 +110,22 @@ export function UploadDropzone({ compact = false }: { compact?: boolean }) {
           e.target.value = "";
         }}
       />
+      {picking && (
+        <div className="rounded-xl bg-card p-4 ring-1 ring-border">
+          <p className="text-sm font-medium">{picking.file.name} has {picking.sheets.length} sheets. Which one should be analysed?</p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            {picking.sheets.map((sheet) => (
+              <Button key={sheet} variant="outline" size="sm" onClick={() => upload(picking.file, sheet)}>
+                <Sheet data-icon="inline-start" aria-hidden />
+                {sheet}
+              </Button>
+            ))}
+            <Button variant="ghost" size="sm" onClick={() => setPicking(null)}>
+              Cancel
+            </Button>
+          </div>
+        </div>
+      )}
       {error && <ErrorNote message={error} />}
     </div>
   );

@@ -50,6 +50,16 @@ export interface Profile {
   roles: { metrics: string[]; dimensions: string[]; dates: string[]; default_metric: string | null };
   suggested_questions: string[];
   insights: InsightCard[];
+  /** How the uploaded file was read (missing on datasets uploaded before this was recorded). */
+  source?: FileSource;
+}
+
+export interface FileSource {
+  format: "csv" | "xlsx";
+  encoding?: string;
+  delimiter?: "comma" | "semicolon" | "tab" | "pipe";
+  sheet?: string;
+  sheets?: string[];
 }
 
 export interface Dataset {
@@ -238,9 +248,15 @@ export const api = {
   listDatasets: () => request<DatasetListItem[]>("/api/datasets"),
   getDataset: (id: string) => request<Dataset>(`/api/datasets/${id}`),
   deleteDataset: (id: string) => request<{ deleted: string }>(`/api/datasets/${id}`, { method: "DELETE" }),
-  upload: (file: File) => {
+  sheets: (file: File) => {
     const form = new FormData();
     form.append("file", file);
+    return request<{ sheets: string[] }>("/api/datasets/sheets", { method: "POST", body: form });
+  },
+  upload: (file: File, sheet?: string) => {
+    const form = new FormData();
+    form.append("file", file);
+    if (sheet) form.append("sheet", sheet);
     return request<Dataset>("/api/datasets", { method: "POST", body: form });
   },
   rows: (id: string, params: { offset?: number; limit?: number; sort?: string; desc?: boolean }) => {

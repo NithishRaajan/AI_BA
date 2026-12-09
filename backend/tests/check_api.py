@@ -174,6 +174,42 @@ r = client.post("/api/datasets", files={"file": ("bad.txt", io.BytesIO(b"x"), "t
 check("bad extension -> 400", r.status_code == 400)
 r = client.post("/api/datasets", files={"file": ("empty.csv", io.BytesIO(b"a,b\n"), "text/csv")})
 check("empty file -> 400", r.status_code == 400, r.text[:100])
+# smarter file reading: delimiters, encodings, Excel sheets
+check("comma CSV source info", ds["profile"].get("source") == {"format": "csv", "encoding": "utf-8", "delimiter": "comma"}, ds["profile"].get("source"))
+semi = "Region;Sales;Note\nNorth;1,5;a\nSouth;2,25;b, c\nEast;3;d\n".encode("utf-8")
+r = client.post("/api/datasets", files={"file": ("semi.csv", io.BytesIO(semi), "text/csv")})
+j = r.json() if r.status_code == 200 else {}
+cols = {c["name"]: c for c in j.get("profile", {}).get("columns", [])}
+check("semicolon CSV + decimal commas", r.status_code == 200 and j["columns"] == 3 and j["profile"]["source"]["delimiter"] == "semicolon"
+      and cols["sales"]["role"] == "metric" and abs(cols["sales"]["stats"]["sum"] - 6.75) < 1e-9, r.text[:160])
+tab = "city\tamount\nZürich\t10\nSão Paulo\t20\nMalmö\t30\n".encode("cp1252")
+r = client.post("/api/datasets", files={"file": ("tab.csv", io.BytesIO(tab), "text/csv")})
+j = r.json() if r.status_code == 200 else {}
+r2 = client.get(f"/api/datasets/{j.get('id')}/rows") if j else None
+check("tab CSV in Windows-1252", r.status_code == 200 and j["columns"] == 2 and j["profile"]["source"] == {"format": "csv", "encoding": "cp1252", "delimiter": "tab"}
+      and r2.json()["rows"][0]["city"] == "Zürich", r.text[:160])
+pipe = "a|b|c\n1|2|3\n4|5|6\n".encode("utf-8-sig")
+r = client.post("/api/datasets", files={"file": ("pipe.csv", io.BytesIO(pipe), "text/csv")})
+check("pipe CSV with BOM", r.status_code == 200 and r.json()["columns"] == 3 and [c["name"] for c in r.json()["profile"]["columns"]] == ["a", "b", "c"], r.text[:160])
+xbuf = io.BytesIO()
+with pd.ExcelWriter(xbuf, engine="openpyxl") as w:
+    pd.DataFrame({"note": ["readme"]}).to_excel(w, sheet_name="Info", index=False)
+    pd.DataFrame({"month": ["Jan", "Feb", "Mar"], "sales": [10, 20, 30]}).to_excel(w, sheet_name="Sales", index=False)
+xbytes = xbuf.getvalue()
+XL = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+r = client.post("/api/datasets/sheets", files={"file": ("book.xlsx", io.BytesIO(xbytes), XL)})
+check("list Excel sheets", r.status_code == 200 and r.json()["sheets"] == ["Info", "Sales"], r.text[:120])
+r = client.post("/api/datasets/sheets", files={"file": ("t.csv", io.BytesIO(b"a,b\n1,2\n"), "text/csv")})
+check("CSV has no sheets", r.status_code == 200 and r.json()["sheets"] == [], r.text[:120])
+r = client.post("/api/datasets", files={"file": ("book.xlsx", io.BytesIO(xbytes), XL)}, data={"sheet": "Sales"})
+j = r.json() if r.status_code == 200 else {}
+check("upload chosen sheet", r.status_code == 200 and j["rows"] == 3 and j["name"] == "book.xlsx (Sales)"
+      and j["profile"]["source"]["sheet"] == "Sales", r.text[:160])
+r = client.post("/api/datasets", files={"file": ("book.xlsx", io.BytesIO(xbytes), XL)})
+check("no sheet -> first sheet", r.status_code == 200 and r.json()["profile"]["source"]["sheet"] == "Info", r.text[:120])
+r = client.post("/api/datasets", files={"file": ("book.xlsx", io.BytesIO(xbytes), XL)}, data={"sheet": "Nope"})
+check("unknown sheet -> 400", r.status_code == 400 and "Sales" in r.json()["detail"], r.text[:120])
+
 check("delete", client.delete(f"/api/datasets/{did}").status_code == 200 and client.get(f"/api/datasets/{did}").status_code == 404)
 
 print(f"\n{sum(ok_count)}/{len(ok_count)} checks passed")

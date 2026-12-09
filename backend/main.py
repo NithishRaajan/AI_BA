@@ -8,7 +8,7 @@ sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 from typing import Literal
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
@@ -18,7 +18,7 @@ import llm
 import store
 from chatbot import router as chatbot_router
 from data_utils import json_safe, records
-from profiling import build_profile, clean, read_upload
+from profiling import build_profile, clean, excel_sheets, read_upload
 from studio import router as studio_router
 
 app = FastAPI(title="Asyst API", version="2.0")
@@ -66,20 +66,34 @@ def summarize(name: str, profile: dict) -> str | None:
     )
 
 
-@app.post("/api/datasets")
-async def upload_dataset(file: UploadFile = File(...)):
+async def _read_file(file: UploadFile) -> tuple[str, bytes]:
     filename = file.filename or "data.csv"
     if not filename.lower().endswith((".csv", ".xlsx")):
         raise HTTPException(status_code=400, detail="Only CSV or Excel (.xlsx) files are allowed.")
     contents = await file.read()
     if len(contents) > config.MAX_UPLOAD_MB * 1024 * 1024:
         raise HTTPException(status_code=413, detail=f"File is larger than {config.MAX_UPLOAD_MB} MB.")
+    return filename, contents
 
-    df, date_columns, duplicates, raw_nulls = clean(read_upload(filename, contents))
+
+@app.post("/api/datasets/sheets")
+async def list_sheets(file: UploadFile = File(...)):
+    """Sheet names of an Excel file, so the user can pick one before uploading. CSV files have none."""
+    filename, contents = await _read_file(file)
+    return {"sheets": excel_sheets(contents) if filename.lower().endswith(".xlsx") else []}
+
+
+@app.post("/api/datasets")
+async def upload_dataset(file: UploadFile = File(...), sheet: str | None = Form(None)):
+    filename, contents = await _read_file(file)
+    raw, source = read_upload(filename, contents, sheet=sheet or None)
+    df, date_columns, duplicates, raw_nulls = clean(raw)
     profile = build_profile(df, date_columns, duplicates, raw_nulls)
+    profile["source"] = source
     profile["insights"] = analytics.auto_insights(df, profile)
-    insight = summarize(filename, profile)
-    ds = store.create(filename, df, date_columns, profile, insight)
+    name = f"{filename} ({source['sheet']})" if len(source.get("sheets", [])) > 1 else filename
+    insight = summarize(name, profile)
+    ds = store.create(name, df, date_columns, profile, insight)
     return dataset_payload(ds)
 
 

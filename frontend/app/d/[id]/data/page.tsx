@@ -9,11 +9,20 @@ import { DataTable } from "@/components/data-table";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/segmented";
-import { api, type ColumnProfile, type Role } from "@/lib/api";
+import { api, type ColumnProfile, type FileSource, type Role } from "@/lib/api";
 import { downloadCsv, formatNumber, pretty } from "@/lib/format";
 
 const ROLE_LABEL: Record<Role, string> = { date: "Date", id: "Identifier", metric: "Number", dimension: "Category", text: "Text" };
 const PAGE = 100;
+const ENCODING_LABEL: Record<string, string> = { "utf-8": "UTF-8", cp1252: "Windows-1252", "latin-1": "Latin-1" };
+
+function describeSource(s: FileSource): string {
+  if (s.format === "xlsx") {
+    const others = (s.sheets?.length ?? 1) - 1;
+    return `Excel file · sheet "${s.sheet}"${others > 0 ? ` (${others} other sheet${others > 1 ? "s" : ""} not loaded)` : ""}`;
+  }
+  return `CSV file · ${s.delimiter ?? "comma"}-separated · ${ENCODING_LABEL[s.encoding ?? ""] ?? s.encoding ?? "UTF-8"} text`;
+}
 
 function ColumnSummary({ c }: { c: ColumnProfile }) {
   if (c.role === "date") return <>{c.stats.min} → {c.stats.max}</>;
@@ -55,6 +64,7 @@ export default function DataPage() {
         description="How each column was understood, and the cleaned rows. Missing values are kept as missing, not filled in."
         actions={<Segmented value={view} onChange={setView} options={[{ value: "columns", label: "Columns" }, { value: "rows", label: "Rows" }]} />}
       />
+      {ds.profile.source && <p className="-mt-3 text-xs text-muted-foreground">Read as: {describeSource(ds.profile.source)}</p>}
 
       {view === "columns" ? (
         <div className="overflow-x-auto rounded-xl bg-card ring-1 ring-border">

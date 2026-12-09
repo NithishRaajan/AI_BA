@@ -25,7 +25,7 @@ You can reorder, add or delete items at any time; the daily task always takes th
 ## Phase 2: Trust and data quality
 
 - [x] **4. Chat asks when a question is unclear.** New `clarify` intent: for vague inputs (e.g. one word like "ist"), reply with a short question plus 3 suggested data questions instead of running SQL. _(done 2026-12-07)_
-- [ ] **5. Smarter file reading.** Auto-detect CSV delimiter (`,` `;` `\t` `|`) and encoding (UTF-8, Latin-1), and let the user pick the sheet when an Excel file has several.
+- [x] **5. Smarter file reading.** Auto-detect CSV delimiter (`,` `;` `\t` `|`) and encoding (UTF-8, Latin-1), and let the user pick the sheet when an Excel file has several. _(done 2026-12-09)_
 - [ ] **6. Column type overrides.** On the Data page, let the user change a column's role (date / number / category / ID / text) and rename it; profile, insights and charts refresh.
 - [ ] **7. Cleaning suggestions with approval.** Data page lists suggested fixes (fill or drop missing values, cap outliers, merge near-duplicate category spellings like "North"/"north "); applying one creates a new dataset version so the original stays intact.
 
