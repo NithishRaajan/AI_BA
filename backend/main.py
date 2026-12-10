@@ -18,7 +18,7 @@ import llm
 import store
 from chatbot import router as chatbot_router
 from data_utils import json_safe, records
-from profiling import build_profile, clean, excel_sheets, read_upload
+from profiling import build_profile, change_column, clean, excel_sheets, read_upload
 from studio import router as studio_router
 
 app = FastAPI(title="Asyst API", version="2.0")
@@ -111,6 +111,33 @@ def get_dataset(dataset_id: str):
 def delete_dataset(dataset_id: str):
     store.delete(dataset_id)
     return {"deleted": dataset_id}
+
+
+ColumnRole = Literal["date", "id", "metric", "dimension", "text"]
+
+
+class ColumnChange(BaseModel):
+    role: ColumnRole | None = None
+    name: str | None = None
+
+
+@app.patch("/api/datasets/{dataset_id}/columns/{column}")
+def update_column(dataset_id: str, column: str, req: ColumnChange):
+    """Change a column's type and/or rename it; profile, insights and summary are rebuilt."""
+    ds = store.get(dataset_id)
+    if req.role is None and not (req.name and req.name.strip()):
+        raise HTTPException(status_code=400, detail="Send a new type (role) or a new name.")
+    df, dates, overrides, _ = change_column(ds.df, ds.date_columns, ds.role_overrides, column, req.role, req.name)
+    raw_nulls = {c: int(df[c].isna().sum()) for c in df.columns}
+    profile = build_profile(df, dates, ds.profile.get("duplicates_removed", 0), raw_nulls, overrides)
+    if "source" in ds.profile:
+        profile["source"] = ds.profile["source"]
+    profile["insights"] = analytics.auto_insights(df, profile)
+    ds.df, ds.date_columns, ds.role_overrides, ds.profile = df, dates, overrides, profile
+    ds.insight = summarize(ds.name, profile)
+    ds.ml = {}  # trained models used the old columns
+    store.save(ds)
+    return dataset_payload(ds)
 
 
 @app.get("/api/datasets/{dataset_id}/rows")

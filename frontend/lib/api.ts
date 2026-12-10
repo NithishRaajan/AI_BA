@@ -13,6 +13,8 @@ export interface ColumnProfile {
   completeness: number;
   null_count: number;
   unique: number;
+  /** True when the user picked this column's type on the Data page. */
+  overridden?: boolean;
   stats: {
     min?: number | string | null;
     max?: number | string | null;
@@ -259,6 +261,12 @@ export const api = {
     if (sheet) form.append("sheet", sheet);
     return request<Dataset>("/api/datasets", { method: "POST", body: form });
   },
+  updateColumn: (id: string, column: string, change: { role?: Role; name?: string }) =>
+    request<Dataset>(`/api/datasets/${id}/columns/${encodeURIComponent(column)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(change),
+    }),
   rows: (id: string, params: { offset?: number; limit?: number; sort?: string; desc?: boolean }) => {
     const q = new URLSearchParams();
     Object.entries(params).forEach(([k, v]) => v !== undefined && v !== "" && q.set(k, String(v)));

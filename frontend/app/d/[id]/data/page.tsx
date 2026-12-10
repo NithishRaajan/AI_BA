@@ -1,18 +1,21 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ChevronLeft, ChevronRight, Download } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, Download, Loader2, Pencil, X } from "lucide-react";
 
-import { useDataset } from "@/components/app/dataset-context";
+import { useDataset, useDatasetState } from "@/components/app/dataset-context";
 import { ErrorNote, PageHeader } from "@/components/app/states";
 import { DataTable } from "@/components/data-table";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Segmented } from "@/components/ui/segmented";
+import { Select } from "@/components/ui/select";
 import { api, type ColumnProfile, type FileSource, type Role } from "@/lib/api";
 import { downloadCsv, formatNumber, pretty } from "@/lib/format";
 
 const ROLE_LABEL: Record<Role, string> = { date: "Date", id: "Identifier", metric: "Number", dimension: "Category", text: "Text" };
+const ROLE_OPTIONS = (Object.keys(ROLE_LABEL) as Role[]).map((r) => ({ value: r, label: ROLE_LABEL[r] }));
 const PAGE = 100;
 const ENCODING_LABEL: Record<string, string> = { "utf-8": "UTF-8", cp1252: "Windows-1252", "latin-1": "Latin-1" };
 
@@ -37,8 +40,98 @@ function ColumnSummary({ c }: { c: ColumnProfile }) {
   return <>{top ? `Most common: ${top}` : ""}</>;
 }
 
+function ColumnRow({ c, busy, onChange }: { c: ColumnProfile; busy: boolean; onChange: (change: { role?: Role; name?: string }) => Promise<boolean> }) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(c.name);
+
+  const saveName = async () => {
+    const name = draft.trim();
+    if (!name || name === c.name) return setEditing(false);
+    if (await onChange({ name })) setEditing(false);
+  };
+
+  return (
+    <tr className="border-b last:border-0">
+      <td className="px-4 py-2.5 font-medium">
+        {editing ? (
+          <form
+            className="flex items-center gap-1"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void saveName();
+            }}
+          >
+            <Input
+              autoFocus
+              value={draft}
+              disabled={busy}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => e.key === "Escape" && (setDraft(c.name), setEditing(false))}
+              aria-label={`New name for ${pretty(c.name)}`}
+              className="h-8 w-40"
+            />
+            <Button type="submit" variant="ghost" size="icon-sm" disabled={busy} aria-label="Save name">
+              {busy ? <Loader2 className="animate-spin" /> : <Check />}
+            </Button>
+            <Button type="button" variant="ghost" size="icon-sm" disabled={busy} onClick={() => (setDraft(c.name), setEditing(false))} aria-label="Cancel rename">
+              <X />
+            </Button>
+          </form>
+        ) : (
+          <span className="group inline-flex items-center gap-1">
+            {pretty(c.name)}
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              disabled={busy}
+              onClick={() => (setDraft(c.name), setEditing(true))}
+              aria-label={`Rename ${pretty(c.name)}`}
+              className="text-muted-foreground opacity-60 group-hover:opacity-100 focus-visible:opacity-100"
+            >
+              <Pencil />
+            </Button>
+          </span>
+        )}
+      </td>
+      <td className="px-4 py-2">
+        <div className="flex items-center gap-2">
+          <Select
+            value={c.role}
+            disabled={busy}
+            onChange={(v) => void onChange({ role: v as Role })}
+            options={ROLE_OPTIONS}
+            className="w-32"
+          />
+          {busy && !editing ? (
+            <Loader2 className="size-4 animate-spin text-muted-foreground" aria-label="Updating" />
+          ) : c.overridden ? (
+            <Badge title="You set this type">
+              set by you
+            </Badge>
+          ) : null}
+        </div>
+      </td>
+      <td className="px-4 py-2.5 tabular">
+        <div className="flex items-center gap-2">
+          <div className="h-1.5 w-16 overflow-hidden rounded-full bg-muted" aria-hidden>
+            <div className={`h-full ${c.completeness >= 95 ? "bg-good" : c.completeness >= 80 ? "bg-warning" : "bg-critical"}`} style={{ width: `${c.completeness}%` }} />
+          </div>
+          {c.completeness}%
+        </div>
+      </td>
+      <td className="px-4 py-2.5 tabular">{c.unique.toLocaleString()}</td>
+      <td className="max-w-md truncate px-4 py-2.5 text-muted-foreground">
+        <ColumnSummary c={c} />
+      </td>
+    </tr>
+  );
+}
+
 export default function DataPage() {
   const ds = useDataset();
+  const { replace } = useDatasetState();
+  const [busyColumn, setBusyColumn] = useState<string | null>(null);
+  const [columnError, setColumnError] = useState<string | null>(null);
   const [view, setView] = useState<"columns" | "rows">("columns");
   const [offset, setOffset] = useState(0);
   const [sort, setSort] = useState<{ key: string; desc: boolean } | null>(null);
@@ -57,6 +150,22 @@ export default function DataPage() {
     };
   }, [ds.id, view, offset, sort]);
 
+  const changeColumn = async (column: string, change: { role?: Role; name?: string }): Promise<boolean> => {
+    setBusyColumn(column);
+    setColumnError(null);
+    try {
+      replace(await api.updateColumn(ds.id, column, change));
+      setPage(null);
+      setSort(null);
+      return true;
+    } catch (e) {
+      setColumnError((e as Error).message);
+      return false;
+    } finally {
+      setBusyColumn(null);
+    }
+  };
+
   return (
     <div className="flex flex-col gap-6">
       <PageHeader
@@ -67,40 +176,29 @@ export default function DataPage() {
       {ds.profile.source && <p className="-mt-3 text-xs text-muted-foreground">Read as: {describeSource(ds.profile.source)}</p>}
 
       {view === "columns" ? (
-        <div className="overflow-x-auto rounded-xl bg-card ring-1 ring-border">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b text-left text-xs text-muted-foreground">
-                <th className="px-4 py-2.5 font-medium">Column</th>
-                <th className="px-4 py-2.5 font-medium">Type</th>
-                <th className="px-4 py-2.5 font-medium">Complete</th>
-                <th className="px-4 py-2.5 font-medium">Distinct</th>
-                <th className="px-4 py-2.5 font-medium">Summary</th>
-              </tr>
-            </thead>
-            <tbody>
-              {ds.profile.columns.map((c) => (
-                <tr key={c.name} className="border-b last:border-0">
-                  <td className="px-4 py-2.5 font-medium">{pretty(c.name)}</td>
-                  <td className="px-4 py-2.5">
-                    <Badge variant={c.role === "metric" ? "accent" : "default"}>{ROLE_LABEL[c.role]}</Badge>
-                  </td>
-                  <td className="px-4 py-2.5 tabular">
-                    <div className="flex items-center gap-2">
-                      <div className="h-1.5 w-16 overflow-hidden rounded-full bg-muted" aria-hidden>
-                        <div className={`h-full ${c.completeness >= 95 ? "bg-good" : c.completeness >= 80 ? "bg-warning" : "bg-critical"}`} style={{ width: `${c.completeness}%` }} />
-                      </div>
-                      {c.completeness}%
-                    </div>
-                  </td>
-                  <td className="px-4 py-2.5 tabular">{c.unique.toLocaleString()}</td>
-                  <td className="max-w-md truncate px-4 py-2.5 text-muted-foreground">
-                    <ColumnSummary c={c} />
-                  </td>
+        <div className="flex flex-col gap-3">
+          <p className="text-xs text-muted-foreground">
+            Wrong type or unclear name? Pick another type or click the pencil to rename. Overview, insights, charts and Ask AI update right away.
+          </p>
+          {columnError && <ErrorNote message={columnError} />}
+          <div className="overflow-x-auto rounded-xl bg-card ring-1 ring-border">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b text-left text-xs text-muted-foreground">
+                  <th className="px-4 py-2.5 font-medium">Column</th>
+                  <th className="px-4 py-2.5 font-medium">Type</th>
+                  <th className="px-4 py-2.5 font-medium">Complete</th>
+                  <th className="px-4 py-2.5 font-medium">Distinct</th>
+                  <th className="px-4 py-2.5 font-medium">Summary</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {ds.profile.columns.map((c) => (
+                  <ColumnRow key={c.name} c={c} busy={busyColumn === c.name} onChange={(change) => changeColumn(c.name, change)} />
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       ) : (
         <div className="flex flex-col gap-3">

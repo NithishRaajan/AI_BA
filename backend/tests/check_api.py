@@ -210,6 +210,41 @@ check("no sheet -> first sheet", r.status_code == 200 and r.json()["profile"]["s
 r = client.post("/api/datasets", files={"file": ("book.xlsx", io.BytesIO(xbytes), XL)}, data={"sheet": "Nope"})
 check("unknown sheet -> 400", r.status_code == 400 and "Sales" in r.json()["detail"], r.text[:120])
 
+# column type overrides + rename (Data page)
+cbuf = "store,code,year,amount,when\nA,101,2023,\"1,200\",2024-01-05\nB,102,2024,300,2024-02-05\nA,103,2023,50,2024-03-05\nC,104,2024,75,2024-04-05\n"
+r = client.post("/api/datasets", files={"file": ("roles.csv", io.BytesIO(cbuf.encode()), "text/csv")})
+cid = r.json()["id"]
+cols = {c["name"]: c for c in r.json()["profile"]["columns"]}
+check("override setup: amount is text", cols["amount"]["role"] != "metric" and cols["year"]["role"] == "metric", {k: v["role"] for k, v in cols.items()})
+r = client.patch(f"/api/datasets/{cid}/columns/amount", json={"role": "metric"}); j = r.json()
+cols = {c["name"]: c for c in j.get("profile", {}).get("columns", [])}
+check("text -> number (thousand separators)", r.status_code == 200 and cols["amount"]["role"] == "metric" and cols["amount"]["overridden"]
+      and cols["amount"]["stats"]["sum"] == 1625 and "amount" in j["profile"]["roles"]["metrics"], r.text[:160])
+r = client.patch(f"/api/datasets/{cid}/columns/year", json={"role": "dimension"}); j = r.json()
+cols = {c["name"]: c for c in j.get("profile", {}).get("columns", [])}
+check("number -> category", r.status_code == 200 and cols["year"]["role"] == "dimension" and "year" in j["profile"]["roles"]["dimensions"]
+      and {t["value"] for t in cols["year"]["stats"]["top"]} == {"2023", "2024"}, r.text[:160])
+r = client.post(f"/api/datasets/{cid}/aggregate", json={"x": "year", "y": "amount", "agg": "sum"})
+check("chart uses new roles", r.status_code == 200 and {d["x"]: d["s0"] for d in r.json().get("data", [])} == {"2023": 1250, "2024": 375}, r.text[:160])
+r = client.patch(f"/api/datasets/{cid}/columns/code", json={"role": "id", "name": "Store Code"}); j = r.json()
+cols = {c["name"]: c for c in j.get("profile", {}).get("columns", [])}
+check("mark ID + rename", r.status_code == 200 and "store_code" in cols and "code" not in cols and cols["store_code"]["role"] == "id"
+      and "store_code" not in j["profile"]["roles"]["metrics"], r.text[:160])
+r = client.patch(f"/api/datasets/{cid}/columns/when", json={"role": "text"}); j = r.json()
+check("date -> text", r.status_code == 200 and j["profile"]["roles"]["dates"] == [], r.text[:160])
+r = client.patch(f"/api/datasets/{cid}/columns/when", json={"role": "date", "name": "order_day"}); j = r.json()
+check("text -> date + rename", r.status_code == 200 and j["profile"]["roles"]["dates"] == ["order_day"], r.text[:160])
+check("bad conversion -> 400", client.patch(f"/api/datasets/{cid}/columns/store", json={"role": "metric"}).status_code == 400)
+check("number to date (not years) -> 400", client.patch(f"/api/datasets/{cid}/columns/amount", json={"role": "date"}).status_code == 400)
+check("rename clash -> 400", client.patch(f"/api/datasets/{cid}/columns/store", json={"name": "amount"}).status_code == 400)
+check("unknown column -> 404", client.patch(f"/api/datasets/{cid}/columns/nope", json={"role": "text"}).status_code == 404)
+check("empty change -> 400", client.patch(f"/api/datasets/{cid}/columns/store", json={}).status_code == 400)
+check("bad role -> 422", client.patch(f"/api/datasets/{cid}/columns/store", json={"role": "money"}).status_code == 422)
+store._cache.clear()
+j = client.get(f"/api/datasets/{cid}").json()
+cols = {c["name"]: c["role"] for c in j["profile"]["columns"]}
+check("overrides survive reload", cols == {"store": "dimension", "store_code": "id", "year": "dimension", "amount": "metric", "order_day": "date"}, cols)
+
 check("delete", client.delete(f"/api/datasets/{did}").status_code == 200 and client.get(f"/api/datasets/{did}").status_code == 404)
 
 print(f"\n{sum(ok_count)}/{len(ok_count)} checks passed")

@@ -3,7 +3,7 @@
 Upload a CSV or Excel file and Asyst will:
 
 - **Read it correctly.** CSV files are read whatever their separator (comma, semicolon, tab or pipe) and text encoding (UTF-8 or Windows-1252/Latin-1); `1,5`-style decimal commas in semicolon files become numbers. For Excel files with several sheets you choose the sheet to analyse. The Data page shows how the file was read.
-- **Profile and clean it.** Detects dates, numbers, categories and IDs from the values themselves, removes duplicates and keeps missing values honest instead of guessing them.
+- **Profile and clean it.** Detects dates, numbers, categories and IDs from the values themselves, removes duplicates and keeps missing values honest instead of guessing them. If a column was understood wrongly (say a year read as a number, or amounts like `1,200` read as text), change its type or rename it on the Data page; the profile, insights, charts and Ask AI update straight away and the choice is saved with the dataset.
 - **Answer questions in plain English.** A planner turns your question into one read-only SQL query, runs it in a locked-down DuckDB sandbox, fixes its own SQL once if it fails, and answers only from the real result. You can open the SQL under every answer. Follow-up questions remember the conversation, and when a question is too vague to answer (say, one unclear word) it asks what you meant and suggests three questions to pick from.
 - **Explain why numbers moved.** Compares the latest full period with the one before and ranks the segments (region, product, …) that pushed the total up or pulled it down.
 - **Forecast.** Tries several exponential-smoothing models plus a seasonal baseline, picks the one that best predicted your recent history, and shows an 80% likely range and its measured accuracy.
@@ -102,6 +102,7 @@ npx eslint .
 | `POST` | `/api/datasets/sheets` | Sheet names of an uploaded Excel file (empty for CSV) |
 | `GET` | `/api/datasets` | List uploads |
 | `GET / DELETE` | `/api/datasets/{id}` | Get or delete a dataset |
+| `PATCH` | `/api/datasets/{id}/columns/{column}` | Change a column's type (`role`: date, metric, dimension, id, text) and/or rename it (`name`); returns the re-profiled dataset |
 | `GET` | `/api/datasets/{id}/rows` | Paged, sortable rows |
 | `POST` | `/api/datasets/{id}/aggregate` | Chart-ready aggregation |
 | `GET` | `/api/datasets/{id}/dashboard` | AI-picked dashboard with data |

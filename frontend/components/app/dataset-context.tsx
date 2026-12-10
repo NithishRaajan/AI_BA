@@ -9,6 +9,8 @@ interface DatasetState {
   error: string | null;
   loading: boolean;
   reload: () => void;
+  /** Swap in an updated dataset returned by the API (e.g. after a column change), without reloading. */
+  replace: (dataset: Dataset) => void;
 }
 
 const DatasetContext = createContext<DatasetState | null>(null);
@@ -36,7 +38,12 @@ export function DatasetProvider({ id, children }: { id: string; children: React.
     setVersion((v) => v + 1);
   }, []);
 
-  return <DatasetContext.Provider value={{ dataset, error, loading, reload }}>{children}</DatasetContext.Provider>;
+  const replace = useCallback((d: Dataset) => {
+    setDataset(d);
+    setError(null);
+  }, []);
+
+  return <DatasetContext.Provider value={{ dataset, error, loading, reload, replace }}>{children}</DatasetContext.Provider>;
 }
 
 export function useDatasetState(): DatasetState {

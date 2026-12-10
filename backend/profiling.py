@@ -9,7 +9,7 @@ import pandas as pd
 from fastapi import HTTPException
 
 from data_utils import (
-    column_role, is_numeric, looks_like_date, pick_default_target, sanitize_column_names, to_datetime,
+    ROLES, column_role, is_numeric, looks_like_date, pick_default_target, sanitize_column_names, to_datetime,
 )
 
 
@@ -125,7 +125,8 @@ def clean(df: pd.DataFrame):
     return df, date_columns, duplicates_removed, raw_nulls
 
 
-def build_profile(df: pd.DataFrame, date_columns: list, duplicates_removed: int, raw_nulls: dict) -> dict:
+def build_profile(df: pd.DataFrame, date_columns: list, duplicates_removed: int, raw_nulls: dict,
+                  overrides: dict | None = None) -> dict:
     n_rows = len(df)
     total_cells = int(df.size)
     missing_cells = int(sum(raw_nulls.values()))
@@ -135,7 +136,7 @@ def build_profile(df: pd.DataFrame, date_columns: list, duplicates_removed: int,
     total_outliers = 0
     for col in df.columns:
         s = df[col]
-        role = column_role(df, col, date_columns)
+        role = column_role(df, col, date_columns, overrides)
         nulls = raw_nulls.get(col, 0)
         info = {
             "name": col,
@@ -151,7 +152,7 @@ def build_profile(df: pd.DataFrame, date_columns: list, duplicates_removed: int,
                 "max": d.max().strftime("%Y-%m-%d") if len(d) else None,
                 "range_days": int((d.max() - d.min()).days) if len(d) else 0,
             }
-        elif is_numeric(s):
+        elif is_numeric(s) and role in ("metric", "id"):
             v = s.dropna().astype(float)
             outliers = 0
             if len(v) >= 8:
@@ -189,12 +190,16 @@ def build_profile(df: pd.DataFrame, date_columns: list, duplicates_removed: int,
                 "severity": "serious" if nulls / n_rows > 0.5 else "warning",
                 "message": f"'{col}' is missing in {100 * nulls / n_rows:.0f}% of rows.",
             })
+        if overrides and col in overrides:
+            info["overridden"] = True
         columns.append(info)
 
     metric_cols = [c["name"] for c in columns if c["role"] == "metric"]
     dim_cols = sorted((c for c in columns if c["role"] == "dimension"), key=lambda c: c["unique"])
     dim_cols = [c["name"] for c in dim_cols if c["unique"] >= 2]
     default_metric = pick_default_target(df, date_columns)
+    if default_metric not in metric_cols:  # e.g. the user marked it as an ID
+        default_metric = metric_cols[0] if metric_cols else None
 
     outlier_pct = 100.0 * total_outliers / (n_rows * max(len(metric_cols), 1)) if n_rows else 0
     health = int(max(10, min(100, round(100 - missing_pct * 1.5 - outlier_pct * 2 - (5 if duplicates_removed else 0)))))
@@ -239,3 +244,97 @@ def suggest_questions(metric: str | None, dims: list, dates: list) -> list:
         qs.append(f"Forecast {m} for the next 3 months")
     qs.append(f"What are the top 10 rows by {m}?")
     return qs[:4]
+
+
+# ---------------------------------------------------------------- user column changes (Data page)
+_NUMBER_JUNK = re.compile(r"[\s,$€£¥%]")
+
+
+def _as_text(s: pd.Series) -> pd.Series:
+    """Numbers/dates -> clean strings (2024 not 2024.0, 2024-01-05 not a timestamp); missing stays missing."""
+    if pd.api.types.is_datetime64_any_dtype(s):
+        return s.map(lambda v: None if pd.isna(v) else (v.strftime("%Y-%m-%d") if v == v.normalize() else v.isoformat()))
+    if is_numeric(s):
+        values = s.dropna()
+        whole = bool(len(values)) and bool((values.astype(float) % 1 == 0).all())
+        return s.map(lambda v: None if pd.isna(v) else (str(int(v)) if whole else str(v)))
+    return s.map(_clean_text)
+
+
+def _converted_share(original: pd.Series, converted: pd.Series) -> float:
+    present = original.notna()
+    return float(converted[present].notna().mean()) if present.any() else 1.0
+
+
+def _as_number(s: pd.Series, col: str) -> pd.Series:
+    if is_numeric(s):
+        return s
+    if pd.api.types.is_bool_dtype(s):
+        return s.astype(float)
+    if pd.api.types.is_datetime64_any_dtype(s):
+        raise HTTPException(status_code=400, detail=f"'{col}' holds dates; it can't be turned into a number.")
+    text = s.map(lambda v: None if v is None or (isinstance(v, float) and np.isnan(v)) else _NUMBER_JUNK.sub("", str(v)))
+    converted = pd.to_numeric(text, errors="coerce")
+    share = _converted_share(s, converted)
+    if share < 0.8:
+        raise HTTPException(status_code=400, detail=f"Only {share:.0%} of the values in '{col}' look like numbers, so it can't be used as a number.")
+    return converted
+
+
+def _as_date(s: pd.Series, col: str) -> pd.Series:
+    if pd.api.types.is_datetime64_any_dtype(s):
+        return s
+    if is_numeric(s):
+        values = s.dropna()
+        if len(values) and (values % 1 == 0).all() and values.between(1000, 9999).all():
+            return pd.to_datetime(s.map(lambda v: None if pd.isna(v) else str(int(v))), format="%Y", errors="coerce")
+        raise HTTPException(status_code=400, detail=f"'{col}' holds numbers that are not years; it can't be turned into a date.")
+    converted = to_datetime(s)
+    share = _converted_share(s, converted)
+    if share < 0.8:
+        raise HTTPException(status_code=400, detail=f"Only {share:.0%} of the values in '{col}' look like dates, so it can't be used as a date.")
+    return converted
+
+
+def change_column(df: pd.DataFrame, date_columns: list, overrides: dict, column: str,
+                  role: str | None = None, new_name: str | None = None) -> tuple[pd.DataFrame, list, dict, str]:
+    """Apply a user's role change and/or rename to one column.
+
+    Returns (df, date_columns, overrides, final column name). Values are converted to fit the new
+    role (e.g. text -> numbers); a 400 explains why when most values don't fit. The input frame is not modified.
+    """
+    if column not in df.columns:
+        raise HTTPException(status_code=404, detail=f"Column '{column}' not found.")
+    if role is not None and role not in ROLES:
+        raise HTTPException(status_code=400, detail=f"Unknown column type '{role}'.")
+    df = df.copy()
+    dates = list(date_columns)
+    overrides = dict(overrides)
+
+    if role is not None:
+        s = df[column]
+        if role == "date":
+            df[column] = _as_date(s, column)
+            if column not in dates:
+                dates.append(column)
+        else:
+            if role == "metric":
+                df[column] = _as_number(s, column)
+            elif role in ("dimension", "text"):
+                df[column] = _as_text(s)
+            elif role == "id" and pd.api.types.is_datetime64_any_dtype(s):
+                df[column] = _as_text(s)
+            dates = [c for c in dates if c != column]
+        overrides[column] = role
+
+    name = column
+    if new_name is not None and new_name.strip():
+        name = sanitize_column_names([new_name])[0]
+        if name != column:
+            if name in df.columns:
+                raise HTTPException(status_code=400, detail=f"There is already a column called '{name}'.")
+            df = df.rename(columns={column: name})
+            dates = [name if c == column else c for c in dates]
+            if column in overrides:
+                overrides[name] = overrides.pop(column)
+    return df, dates, overrides, name

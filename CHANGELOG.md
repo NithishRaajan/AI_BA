@@ -2,6 +2,7 @@
 
 Newest first. The daily upgrade task adds one line per day.
 
+- **2026-12-10** — Column type overrides: on the Data page you can now change a column's type (date, number, category, identifier, text) and rename it. Values are converted to fit (e.g. `1,200` text becomes the number 1200, a year column becomes a category), with a clear message when most values don't fit; the profile, insights, AI summary, charts and Ask AI use the new types right away, and the choice is saved with the dataset (new `PATCH /api/datasets/{id}/columns/{column}` endpoint).
 - **2026-12-09** — Smarter file reading: CSV separators (comma, semicolon, tab, pipe) and encodings (UTF-8, Windows-1252/Latin-1) are detected automatically, decimal commas like `1,5` in semicolon files become numbers, and Excel files with several sheets now ask which sheet to analyse (new `POST /api/datasets/sheets` endpoint, optional `sheet` upload field). The Data page shows how the file was read.
 - **2026-12-07** — Ask AI now asks back when a question is unclear: vague input like "ist" or "??" gets a short clarifying question with 3 clickable suggested questions instead of a guessed SQL query (new `clarify` chat intent; obvious cases are caught without calling the AI).
 - **2026-12-06** — One-command start: `docker compose up --build` runs the whole app in Docker (uploads kept in a volume), and `.\start.ps1` sets up and starts backend + frontend together on Windows. CI now also builds the Docker images. README has a new Quick start section.

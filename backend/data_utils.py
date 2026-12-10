@@ -106,7 +106,10 @@ def usable_feature_columns(df: pd.DataFrame, target: str, date_columns=(), max_c
     return features
 
 
-def column_role(df: pd.DataFrame, col: str, date_columns=()) -> str:
+ROLES = ("date", "id", "metric", "dimension", "text")
+
+
+def column_role(df: pd.DataFrame, col: str, date_columns=(), overrides=None) -> str:
     """Semantic role used by the UI and the analytics engine.
 
     date      -> time axis
@@ -114,7 +117,11 @@ def column_role(df: pd.DataFrame, col: str, date_columns=()) -> str:
     metric    -> numeric measure you sum / average
     dimension -> low-cardinality category you group by
     text      -> free text / high-cardinality labels
+
+    `overrides` holds roles the user picked on the Data page; they win over detection.
     """
+    if overrides and overrides.get(col) in ROLES:
+        return overrides[col]
     if col in date_columns:
         return "date"
     if is_id_like(df, col):

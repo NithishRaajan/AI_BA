@@ -25,6 +25,8 @@ class Dataset:
     created_at: str
     profile: dict
     insight: str | None = None
+    # Column roles the user picked on the Data page: {column: role}
+    role_overrides: dict = field(default_factory=dict)
     # Trained AutoML state (not persisted)
     ml: dict = field(default_factory=dict)
 
@@ -63,9 +65,15 @@ def create(name: str, df: pd.DataFrame, date_columns: list, profile: dict, insig
         profile=profile,
         insight=insight,
     )
+    save(ds)
+    return ds
+
+
+def save(ds: Dataset) -> None:
+    """Write the dataset (rows + metadata) to disk and refresh the cache."""
     os.makedirs(config.DATA_DIR, exist_ok=True)
     parquet_path, meta_path = _paths(ds.id)
-    df.to_parquet(parquet_path, index=False)
+    ds.df.to_parquet(parquet_path, index=False)
     with open(meta_path, "w", encoding="utf-8") as f:
         json.dump(json_safe({
             "name": ds.name,
@@ -73,10 +81,10 @@ def create(name: str, df: pd.DataFrame, date_columns: list, profile: dict, insig
             "created_at": ds.created_at,
             "profile": ds.profile,
             "insight": ds.insight,
+            "role_overrides": ds.role_overrides,
         }), f)
     with _lock:
         _cache[ds.id] = ds
-    return ds
 
 
 def get(dataset_id: str) -> Dataset:
@@ -99,6 +107,7 @@ def get(dataset_id: str) -> Dataset:
         created_at=meta.get("created_at", ""),
         profile=meta.get("profile", {}),
         insight=meta.get("insight"),
+        role_overrides=meta.get("role_overrides", {}),
     )
     with _lock:
         _cache[dataset_id] = ds
