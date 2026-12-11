@@ -4,6 +4,7 @@ Upload a CSV or Excel file and Asyst will:
 
 - **Read it correctly.** CSV files are read whatever their separator (comma, semicolon, tab or pipe) and text encoding (UTF-8 or Windows-1252/Latin-1); `1,5`-style decimal commas in semicolon files become numbers. For Excel files with several sheets you choose the sheet to analyse. The Data page shows how the file was read.
 - **Profile and clean it.** Detects dates, numbers, categories and IDs from the values themselves, removes duplicates and keeps missing values honest instead of guessing them. If a column was understood wrongly (say a year read as a number, or amounts like `1,200` read as text), change its type or rename it on the Data page; the profile, insights, charts and Ask AI update straight away and the choice is saved with the dataset.
+- **Fix it with approval.** The Data page suggests cleaning fixes: merge spellings like `North` / `north` / `NORTH`, fill missing values (median for numbers, `Unknown` for categories), remove rows with a missing value, or cap unusual numbers. Nothing changes until you click Apply, and each fix creates a new version of the dataset (`orders.csv (v2)`), so the original always stays intact and you can go back to it.
 - **Answer questions in plain English.** A planner turns your question into one read-only SQL query, runs it in a locked-down DuckDB sandbox, fixes its own SQL once if it fails, and answers only from the real result. You can open the SQL under every answer. Follow-up questions remember the conversation, and when a question is too vague to answer (say, one unclear word) it asks what you meant and suggests three questions to pick from.
 - **Explain why numbers moved.** Compares the latest full period with the one before and ranks the segments (region, product, …) that pushed the total up or pulled it down.
 - **Forecast.** Tries several exponential-smoothing models plus a seasonal baseline, picks the one that best predicted your recent history, and shows an 80% likely range and its measured accuracy.
@@ -103,6 +104,8 @@ npx eslint .
 | `GET` | `/api/datasets` | List uploads |
 | `GET / DELETE` | `/api/datasets/{id}` | Get or delete a dataset |
 | `PATCH` | `/api/datasets/{id}/columns/{column}` | Change a column's type (`role`: date, metric, dimension, id, text) and/or rename it (`name`); returns the re-profiled dataset |
+| `GET` | `/api/datasets/{id}/fixes` | Suggested cleaning fixes (merge spellings, fill or drop missing values, cap outliers); nothing is changed |
+| `POST` | `/api/datasets/{id}/fixes` | Apply one fix (`fix_id`) as a new dataset version; returns the new dataset (with `parent_id`, `version`, `fixes`) |
 | `GET` | `/api/datasets/{id}/rows` | Paged, sortable rows |
 | `POST` | `/api/datasets/{id}/aggregate` | Chart-ready aggregation |
 | `GET` | `/api/datasets/{id}/dashboard` | AI-picked dashboard with data |

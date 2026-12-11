@@ -1,17 +1,19 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Check, ChevronLeft, ChevronRight, Download, Loader2, Pencil, X } from "lucide-react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { Check, ChevronLeft, ChevronRight, Download, GitBranch, Loader2, Pencil, Sparkles, X } from "lucide-react";
 
 import { useDataset, useDatasetState } from "@/components/app/dataset-context";
-import { ErrorNote, PageHeader } from "@/components/app/states";
+import { ErrorNote, PageHeader, Panel } from "@/components/app/states";
 import { DataTable } from "@/components/data-table";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Segmented } from "@/components/ui/segmented";
 import { Select } from "@/components/ui/select";
-import { api, type ColumnProfile, type FileSource, type Role } from "@/lib/api";
+import { api, type CleaningFix, type ColumnProfile, type Dataset, type FileSource, type Role } from "@/lib/api";
 import { downloadCsv, formatNumber, pretty } from "@/lib/format";
 
 const ROLE_LABEL: Record<Role, string> = { date: "Date", id: "Identifier", metric: "Number", dimension: "Category", text: "Text" };
@@ -127,6 +129,93 @@ function ColumnRow({ c, busy, onChange }: { c: ColumnProfile; busy: boolean; onC
   );
 }
 
+const FIX_LABEL: Record<CleaningFix["kind"], string> = {
+  merge_categories: "Spelling",
+  fill_missing: "Missing",
+  drop_missing: "Missing",
+  cap_outliers: "Outliers",
+};
+
+function VersionNote({ ds }: { ds: Dataset }) {
+  if (!ds.parent_id) return null;
+  return (
+    <div className="-mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+      <GitBranch className="size-3.5" aria-hidden />
+      <span>
+        Version {ds.version} · cleaned copy with {ds.fixes?.length ?? 0} fix{(ds.fixes?.length ?? 0) === 1 ? "" : "es"}:{" "}
+        {ds.fixes?.map((f) => f.title).join("; ")}.
+      </span>
+      <Link href={`/d/${ds.parent_id}/data`} className="text-primary hover:underline">
+        Open previous version
+      </Link>
+    </div>
+  );
+}
+
+function FixesPanel({ ds }: { ds: Dataset }) {
+  const router = useRouter();
+  const [fixes, setFixes] = useState<CleaningFix[] | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .fixes(ds.id)
+      .then((r) => active && (setFixes(r.fixes), setError(null)))
+      .catch((e: Error) => active && setError(e.message));
+    return () => {
+      active = false;
+    };
+  }, [ds.id, ds.profile]);
+
+  const applyFix = async (fix: CleaningFix) => {
+    setBusy(fix.id);
+    setError(null);
+    try {
+      const next = await api.applyFix(ds.id, fix.id);
+      router.push(`/d/${next.id}/data`);
+    } catch (e) {
+      setError((e as Error).message);
+      setBusy(null);
+    }
+  };
+
+  if (error) return <ErrorNote message={error} />;
+  if (!fixes) return null;
+  return (
+    <Panel className="p-4">
+      <div className="flex items-start gap-2">
+        <Sparkles className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden />
+        <div>
+          <h2 className="text-sm font-medium">Suggested fixes</h2>
+          <p className="text-xs text-muted-foreground">
+            {fixes.length
+              ? "Nothing changes until you apply a fix. Each fix makes a new version of the data; this version stays as it is."
+              : "No cleaning needed: no mixed spellings, missing values or unusual numbers found."}
+          </p>
+        </div>
+      </div>
+      {fixes.length > 0 && (
+        <ul className="mt-3 flex flex-col divide-y">
+          {fixes.map((f) => (
+            <li key={f.id} className="flex flex-wrap items-center gap-3 py-2.5">
+              <Badge className="w-20 justify-center">{FIX_LABEL[f.kind]}</Badge>
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-medium">{f.title}</p>
+                <p className="text-xs text-muted-foreground">{f.description}</p>
+              </div>
+              <Button variant="outline" size="sm" disabled={busy !== null} onClick={() => void applyFix(f)}>
+                {busy === f.id ? <Loader2 className="animate-spin" /> : <Check />} Apply
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Panel>
+  );
+}
+
 export default function DataPage() {
   const ds = useDataset();
   const { replace } = useDatasetState();
@@ -170,16 +259,18 @@ export default function DataPage() {
     <div className="flex flex-col gap-6">
       <PageHeader
         title="Data"
-        description="How each column was understood, and the cleaned rows. Missing values are kept as missing, not filled in."
+        description="How each column was understood, and the cleaned rows. Missing values are kept as missing unless you apply a suggested fix."
         actions={<Segmented value={view} onChange={setView} options={[{ value: "columns", label: "Columns" }, { value: "rows", label: "Rows" }]} />}
       />
       {ds.profile.source && <p className="-mt-3 text-xs text-muted-foreground">Read as: {describeSource(ds.profile.source)}</p>}
+      <VersionNote ds={ds} />
 
       {view === "columns" ? (
         <div className="flex flex-col gap-3">
           <p className="text-xs text-muted-foreground">
             Wrong type or unclear name? Pick another type or click the pencil to rename. Overview, insights, charts and Ask AI update right away.
           </p>
+          <FixesPanel ds={ds} />
           {columnError && <ErrorNote message={columnError} />}
           <div className="overflow-x-auto rounded-xl bg-card ring-1 ring-border">
             <table className="w-full text-sm">

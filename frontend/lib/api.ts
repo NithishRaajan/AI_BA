@@ -72,6 +72,23 @@ export interface Dataset {
   columns: number;
   profile: Profile;
   insight: string | null;
+  /** Set on versions made by applying a cleaning fix: the dataset this one was made from. */
+  parent_id?: string | null;
+  version?: number;
+  /** Fixes applied so far, oldest first. */
+  fixes?: AppliedFix[];
+}
+
+export interface AppliedFix {
+  id: string;
+  title: string;
+  affected_rows: number;
+}
+
+export interface CleaningFix extends AppliedFix {
+  kind: "merge_categories" | "fill_missing" | "drop_missing" | "cap_outliers";
+  column: string;
+  description: string;
 }
 
 export interface DatasetListItem {
@@ -267,6 +284,8 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(change),
     }),
+  fixes: (id: string) => request<{ fixes: CleaningFix[] }>(`/api/datasets/${id}/fixes`),
+  applyFix: (id: string, fixId: string) => request<Dataset>(`/api/datasets/${id}/fixes`, json({ fix_id: fixId })),
   rows: (id: string, params: { offset?: number; limit?: number; sort?: string; desc?: boolean }) => {
     const q = new URLSearchParams();
     Object.entries(params).forEach(([k, v]) => v !== undefined && v !== "" && q.set(k, String(v)));

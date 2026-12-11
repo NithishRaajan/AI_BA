@@ -2,6 +2,7 @@
 # Asyst API: per-dataset upload, profiling, charts, AI dashboard, forecasting,
 # change analysis, chat and modelling.
 import os
+import re
 import sys
 
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
@@ -13,6 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 import analytics
+import cleaning
 import config
 import llm
 import store
@@ -138,6 +140,37 @@ def update_column(dataset_id: str, column: str, req: ColumnChange):
     ds.ml = {}  # trained models used the old columns
     store.save(ds)
     return dataset_payload(ds)
+
+
+# ---------------------------------------------------------------- cleaning suggestions (Data page)
+@app.get("/api/datasets/{dataset_id}/fixes")
+def list_fixes(dataset_id: str):
+    """Suggested cleaning fixes. Nothing changes until one is applied."""
+    ds = store.get(dataset_id)
+    return json_safe({"fixes": cleaning.suggest(ds.df, ds.date_columns, ds.role_overrides)})
+
+
+class FixRequest(BaseModel):
+    fix_id: str
+
+
+@app.post("/api/datasets/{dataset_id}/fixes")
+def apply_fix(dataset_id: str, req: FixRequest):
+    """Apply one fix as a NEW dataset version; the dataset it was made from stays unchanged."""
+    ds = store.get(dataset_id)
+    df, fix = cleaning.apply(ds.df, ds.date_columns, ds.role_overrides, req.fix_id)
+    raw_nulls = {c: int(df[c].isna().sum()) for c in df.columns}
+    profile = build_profile(df, ds.date_columns, ds.profile.get("duplicates_removed", 0), raw_nulls, ds.role_overrides)
+    if "source" in ds.profile:
+        profile["source"] = ds.profile["source"]
+    profile["insights"] = analytics.auto_insights(df, profile)
+    version = ds.version + 1
+    base_name = re.sub(r" \(v\d+\)$", "", ds.name)
+    name = f"{base_name} (v{version})"
+    new = store.create(name, df, ds.date_columns, profile, summarize(name, profile),
+                       role_overrides=dict(ds.role_overrides), parent_id=ds.id, version=version,
+                       fixes=[*ds.fixes, {"id": fix["id"], "title": fix["title"], "affected_rows": fix["affected_rows"]}])
+    return dataset_payload(new)
 
 
 @app.get("/api/datasets/{dataset_id}/rows")

@@ -245,6 +245,45 @@ j = client.get(f"/api/datasets/{cid}").json()
 cols = {c["name"]: c["role"] for c in j["profile"]["columns"]}
 check("overrides survive reload", cols == {"store": "dimension", "store_code": "id", "year": "dimension", "amount": "metric", "order_day": "date"}, cols)
 
+# cleaning suggestions with approval (new dataset version, original untouched)
+lines = ["region,team,amount"]
+for i in range(30):
+    region = ["North", "north", "NORTH ", "South"][i % 4] if i < 12 else ["North", "South"][i % 2]
+    amount = "" if i in (3, 7) else (5000 if i == 10 else 100 + i)
+    team = "" if i == 5 else ["A", "B"][i % 2]
+    lines.append(f"{region},{team},{amount}")
+r = client.post("/api/datasets", files={"file": ("messy.csv", io.BytesIO("\n".join(lines).encode()), "text/csv")})
+mid = r.json()["id"]
+r = client.get(f"/api/datasets/{mid}/fixes"); fixes = {f["id"]: f for f in r.json().get("fixes", [])}
+check("fixes suggested", r.status_code == 200 and {"merge_categories:region", "fill_missing:amount", "drop_missing:amount",
+      "cap_outliers:amount", "fill_missing:team"} <= set(fixes), list(fixes))
+check("merge groups spellings", fixes.get("merge_categories:region", {}).get("affected_rows") == 6
+      and fixes["merge_categories:region"]["groups"][0]["keep"] == "North", fixes.get("merge_categories:region"))
+check("merge suggested first", r.json()["fixes"][0]["kind"] == "merge_categories")
+r = client.post(f"/api/datasets/{mid}/fixes", json={"fix_id": "merge_categories:region"}); v2 = r.json()
+cols = {c["name"]: c for c in v2.get("profile", {}).get("columns", [])}
+check("apply merge -> new version", r.status_code == 200 and v2["id"] != mid and v2["parent_id"] == mid and v2["version"] == 2
+      and v2["name"] == "messy.csv (v2)" and cols["region"]["unique"] == 2 and len(v2["fixes"]) == 1, r.text[:200])
+orig = {c["name"]: c for c in client.get(f"/api/datasets/{mid}").json()["profile"]["columns"]}
+check("original untouched", orig["region"]["unique"] == 4)
+check("merge no longer suggested", "merge_categories:region" not in {f["id"] for f in client.get(f"/api/datasets/{v2['id']}/fixes").json()["fixes"]})
+r = client.post(f"/api/datasets/{v2['id']}/fixes", json={"fix_id": "fill_missing:amount"}); v3 = r.json()
+cols = {c["name"]: c for c in v3.get("profile", {}).get("columns", [])}
+check("fill missing with median", r.status_code == 200 and v3["version"] == 3 and v3["name"] == "messy.csv (v3)"
+      and cols["amount"]["null_count"] == 0 and [f["id"] for f in v3["fixes"]] == ["merge_categories:region", "fill_missing:amount"], r.text[:200])
+r = client.post(f"/api/datasets/{v3['id']}/fixes", json={"fix_id": "cap_outliers:amount"}); j = r.json()
+cols = {c["name"]: c for c in j.get("profile", {}).get("columns", [])}
+check("cap outliers", r.status_code == 200 and cols["amount"]["stats"]["max"] < 5000 and j["rows"] == v3["rows"], r.text[:200])
+r = client.post(f"/api/datasets/{mid}/fixes", json={"fix_id": "drop_missing:amount"})
+check("drop rows with missing", r.status_code == 200 and r.json()["rows"] == 28, r.text[:120])
+r = client.post(f"/api/datasets/{mid}/fixes", json={"fix_id": "fill_missing:team"})
+check("fill missing category", r.status_code == 200 and any(t["value"] == "Unknown" for c in r.json()["profile"]["columns"]
+      if c["name"] == "team" for t in c["stats"]["top"]), r.text[:160])
+check("unknown fix -> 404", client.post(f"/api/datasets/{mid}/fixes", json={"fix_id": "cap_outliers:region"}).status_code == 404)
+store._cache.clear()
+j = client.get(f"/api/datasets/{v3['id']}").json()
+check("version info survives reload", j["parent_id"] == v2["id"] and j["version"] == 3 and len(j["fixes"]) == 2, {k: j.get(k) for k in ("parent_id", "version")})
+
 check("delete", client.delete(f"/api/datasets/{did}").status_code == 200 and client.get(f"/api/datasets/{did}").status_code == 404)
 
 print(f"\n{sum(ok_count)}/{len(ok_count)} checks passed")

@@ -27,6 +27,10 @@ class Dataset:
     insight: str | None = None
     # Column roles the user picked on the Data page: {column: role}
     role_overrides: dict = field(default_factory=dict)
+    # Versions made by cleaning fixes: the dataset they came from, a version number and the fixes applied so far
+    parent_id: str | None = None
+    version: int = 1
+    fixes: list = field(default_factory=list)
     # Trained AutoML state (not persisted)
     ml: dict = field(default_factory=dict)
 
@@ -37,6 +41,9 @@ class Dataset:
             "created_at": self.created_at,
             "rows": int(len(self.df)),
             "columns": int(len(self.df.columns)),
+            "parent_id": self.parent_id,
+            "version": self.version,
+            "fixes": self.fixes,
         }
 
 
@@ -55,7 +62,7 @@ def _valid_id(dataset_id: str) -> bool:
     return len(dataset_id) == 12 and all(c in "0123456789abcdef" for c in dataset_id)
 
 
-def create(name: str, df: pd.DataFrame, date_columns: list, profile: dict, insight: str | None) -> Dataset:
+def create(name: str, df: pd.DataFrame, date_columns: list, profile: dict, insight: str | None, **extra) -> Dataset:
     ds = Dataset(
         id=uuid.uuid4().hex[:12],
         name=name,
@@ -64,6 +71,7 @@ def create(name: str, df: pd.DataFrame, date_columns: list, profile: dict, insig
         created_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
         profile=profile,
         insight=insight,
+        **extra,
     )
     save(ds)
     return ds
@@ -82,6 +90,9 @@ def save(ds: Dataset) -> None:
             "profile": ds.profile,
             "insight": ds.insight,
             "role_overrides": ds.role_overrides,
+            "parent_id": ds.parent_id,
+            "version": ds.version,
+            "fixes": ds.fixes,
         }), f)
     with _lock:
         _cache[ds.id] = ds
@@ -108,6 +119,9 @@ def get(dataset_id: str) -> Dataset:
         profile=meta.get("profile", {}),
         insight=meta.get("insight"),
         role_overrides=meta.get("role_overrides", {}),
+        parent_id=meta.get("parent_id"),
+        version=meta.get("version", 1),
+        fixes=meta.get("fixes", []),
     )
     with _lock:
         _cache[dataset_id] = ds
@@ -133,6 +147,7 @@ def list_all() -> list:
                 "rows": kpis.get("Rows"),
                 "columns": kpis.get("Columns"),
                 "health_score": meta.get("profile", {}).get("health_score"),
+                "version": meta.get("version", 1),
             })
         except (OSError, ValueError):
             continue
