@@ -2,14 +2,21 @@
 
 import { use } from "react";
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 
 import { DatasetProvider, useDatasetState } from "@/components/app/dataset-context";
+import { FilterBar } from "@/components/app/filter-bar";
 import { MobileNav, Sidebar } from "@/components/app/sidebar";
 import { ErrorNote } from "@/components/app/states";
 import { Skeleton } from "@/components/ui/skeleton";
 
+/** Pages that use the global filters (Overview, Explore, Why it changed, Forecast). */
+const FILTERED_PAGES = ["", "/explore", "/insights", "/forecast"];
+
 function Shell({ id, children }: { id: string; children: React.ReactNode }) {
   const { dataset, error, loading, reload } = useDatasetState();
+  const pathname = usePathname();
+  const showFilters = FILTERED_PAGES.some((p) => pathname.replace(/\/$/, "") === `/d/${id}${p}`);
 
   if (error && !dataset) {
     return (
@@ -46,7 +53,10 @@ function Shell({ id, children }: { id: string; children: React.ReactNode }) {
       <Sidebar id={id} name={dataset.name} rows={dataset.rows} />
       <div className="flex min-w-0 flex-1 flex-col">
         <MobileNav id={id} />
-        <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-8 sm:py-8">{children}</main>
+        <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-8 sm:py-8">
+          {showFilters && <FilterBar />}
+          {children}
+        </main>
       </div>
     </div>
   );

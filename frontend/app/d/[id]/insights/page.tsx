@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { CalendarX2, Info, Sparkles } from "lucide-react";
 
-import { useDataset } from "@/components/app/dataset-context";
+import { useDataset, useFilters } from "@/components/app/dataset-context";
 import { EmptyState, ErrorNote, PageHeader } from "@/components/app/states";
 import { ChartCard } from "@/components/charts/chart-card";
 import { DriverBars } from "@/components/charts/driver-bars";
@@ -11,6 +11,7 @@ import { StatTile } from "@/components/stat-tile";
 import { Select } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api, type DriversResult, type Grain } from "@/lib/api";
+import { filtersKey } from "@/lib/filters";
 import { formatNumber, formatSigned, pretty } from "@/lib/format";
 
 const GRAINS = [
@@ -31,9 +32,10 @@ export default function InsightsPage() {
   const [result, setResult] = useState<DriversResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loadedKey, setLoadedKey] = useState("");
+  const { filters } = useFilters();
 
   // Fade the old result while a new one loads
-  const requestKey = [metric, dateCol, grain].join("|");
+  const requestKey = [metric, dateCol, grain, filtersKey(filters)].join("|");
   const loading = loadedKey !== requestKey && result !== null;
 
   useEffect(() => {
@@ -45,6 +47,7 @@ export default function InsightsPage() {
         metric: metric === "__count__" ? null : metric,
         agg: metric === "__count__" ? "count" : "sum",
         grain: (grain || null) as Grain | null,
+        filters,
       })
       .then((r) => active && (setResult(r), setError(null)))
       .catch((e: Error) => active && (setError(e.message), setResult(null)))
@@ -52,7 +55,7 @@ export default function InsightsPage() {
     return () => {
       active = false;
     };
-  }, [ds.id, metric, dateCol, grain, requestKey]);
+  }, [ds.id, metric, dateCol, grain, filters, requestKey]);
 
   if (!dates.length) {
     return (

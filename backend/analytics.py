@@ -73,8 +73,89 @@ def time_series(df: pd.DataFrame, date_col: str, y: str | None, agg: str, grain:
     return values.reindex(full, fill_value=fill)
 
 
+# ---------------------------------------------------------------- global filters
+MAX_FILTER_VALUES = 100
+
+
+def value_labels(series: pd.Series) -> pd.Series:
+    """Category values as the strings shown in the UI ("(blank)" for missing), used for filtering and options."""
+    return series.astype(object).where(series.notna(), "(blank)").astype(str)
+
+
+def _parse_day(value, column: str) -> pd.Timestamp | None:
+    if value in (None, ""):
+        return None
+    try:
+        return pd.Timestamp(value).normalize()
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=400, detail=f"'{value}' is not a valid date for the '{column}' filter.")
+
+
+def apply_filters(df: pd.DataFrame, date_columns, filters: dict | None) -> pd.DataFrame:
+    """Keep the rows matching {date_column, start, end, categories: {column: [values]}}.
+    Dates are inclusive whole days; several values in one column mean 'any of them'."""
+    if not filters:
+        return df
+    mask = pd.Series(True, index=df.index)
+    date_col = filters.get("date_column")
+    start, end = filters.get("start"), filters.get("end")
+    if date_col and (start or end):
+        if date_col not in date_columns:
+            raise HTTPException(status_code=400, detail=f"'{date_col}' is not a date column, so it can't be used as a date filter.")
+        dates = df[date_col]
+        lo, hi = _parse_day(start, date_col), _parse_day(end, date_col)
+        if lo is not None and hi is not None and lo > hi:
+            raise HTTPException(status_code=400, detail="The filter's start date is after its end date.")
+        if lo is not None:
+            mask &= dates >= lo
+        if hi is not None:
+            mask &= dates < hi + pd.Timedelta(days=1)
+    for column, values in (filters.get("categories") or {}).items():
+        if not values:
+            continue
+        _require(df, column)
+        mask &= value_labels(df[column]).isin([str(v) for v in values])
+    out = df[mask.to_numpy()]
+    if out.empty:
+        raise HTTPException(status_code=400, detail="No rows match the current filters. Widen the date range or remove a filter.")
+    return out
+
+
+def data_end(df: pd.DataFrame, date_col: str, filters: dict | None):
+    """The last day the data covers: the file's last date, or the filter's end date if earlier.
+    Used to spot unfinished periods, so filtering to a quiet segment doesn't make the last period look partial."""
+    if date_col not in df.columns or not df[date_col].notna().any():
+        return None
+    end = df[date_col].max()
+    if filters and filters.get("date_column") == date_col and filters.get("end"):
+        try:
+            end = min(end, pd.Timestamp(filters["end"]).normalize())
+        except (ValueError, TypeError):
+            pass
+    return end
+
+
+def filter_options(df: pd.DataFrame, date_columns, dimensions) -> dict:
+    """Date ranges and category values the filter bar can offer."""
+    dates = []
+    for c in date_columns:
+        if c in df.columns and df[c].notna().any():
+            dates.append({"column": c, "min": df[c].min().strftime("%Y-%m-%d"), "max": df[c].max().strftime("%Y-%m-%d")})
+    categories = []
+    for c in dimensions:
+        if c not in df.columns:
+            continue
+        counts = value_labels(df[c]).value_counts()
+        categories.append({
+            "column": c,
+            "values": [{"value": str(k), "count": int(v)} for k, v in counts.head(MAX_FILTER_VALUES).items()],
+            "truncated": len(counts) > MAX_FILTER_VALUES,
+        })
+    return {"dates": dates, "categories": categories}
+
+
 # ---------------------------------------------------------------- aggregation
-def aggregate(df, date_columns, x, y=None, agg="sum", breakdown=None, grain=None, chart_type="bar", limit=20):
+def aggregate(df, date_columns, x, y=None, agg="sum", breakdown=None, grain=None, chart_type="bar", limit=20, last_date=None):
     """Chart-ready aggregation. Returns {series:[{key,name}], data:[{x, s0, s1..}], ...}."""
     agg = agg if agg in AGGS else "sum"
     if agg != "count" and not y:
@@ -165,7 +246,8 @@ def aggregate(df, date_columns, x, y=None, agg="sum", breakdown=None, grain=None
     partial = None
     if x_kind == "time" and grain != "day" and len(table.index):
         last_period = table.index[-1]
-        if df[x].max().normalize() < last_period.end_time.normalize():
+        end = last_date if last_date is not None else df[x].max()
+        if end.normalize() < last_period.end_time.normalize():
             partial = period_label(last_period, grain)
 
     return {"x": x, "y": y, "agg": agg, "grain": grain, "x_kind": x_kind, "breakdown": breakdown,
@@ -271,7 +353,7 @@ def _select_and_forecast(values: np.ndarray, season, horizon: int):
     return mean, mean - 1.28 * spread, mean + 1.28 * spread, "Recent average (no model fitted)", None
 
 
-def forecast(df, date_columns, date_col, metric, agg="sum", horizon=None, grain=None):
+def forecast(df, date_columns, date_col, metric, agg="sum", horizon=None, grain=None, last_date=None):
     if date_col not in date_columns:
         raise HTTPException(status_code=400, detail=f"'{date_col}' is not a date column.")
     _require(df, metric)
@@ -282,7 +364,7 @@ def forecast(df, date_columns, date_col, metric, agg="sum", horizon=None, grain=
 
     # Drop a trailing partial period (e.g. a month with only 5 days of data so far)
     partial = None
-    last_date = df[date_col].max()
+    last_date = last_date if last_date is not None else df[date_col].max()
     if grain != "day" and len(ts) > 3 and last_date.normalize() < ts.index[-1].end_time.normalize():
         partial = period_label(ts.index[-1], grain)
         ts = ts.iloc[:-1]
@@ -335,7 +417,7 @@ def forecast(df, date_columns, date_col, metric, agg="sum", horizon=None, grain=
 
 
 # ---------------------------------------------------------------- drivers
-def drivers(df, date_columns, dimensions, metric, date_col, agg="sum", grain=None):
+def drivers(df, date_columns, dimensions, metric, date_col, agg="sum", grain=None, last_date=None):
     """Explain the change between the latest complete period and the one before it."""
     if agg not in ("sum", "count"):
         raise HTTPException(status_code=400, detail="Change analysis supports 'sum' or 'count'.")
@@ -349,7 +431,8 @@ def drivers(df, date_columns, dimensions, metric, date_col, agg="sum", grain=Non
     frame = df[df[date_col].notna()]
     periods = frame[date_col].dt.to_period(GRAINS[grain])
     last = periods.max()
-    partial = frame[date_col].max().normalize() < last.end_time.normalize() and grain != "day"
+    end = last_date if last_date is not None else frame[date_col].max()
+    partial = end.normalize() < last.end_time.normalize() and grain != "day"
     current = last - 1 if partial and (periods < last).any() else last
     previous = current - 1
     cur, prev = frame[periods == current], frame[periods == previous]

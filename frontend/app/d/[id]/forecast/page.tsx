@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { CalendarX2, CheckCircle2, Info, TriangleAlert } from "lucide-react";
 
-import { useDataset } from "@/components/app/dataset-context";
+import { useDataset, useFilters } from "@/components/app/dataset-context";
 import { EmptyState, ErrorNote, PageHeader } from "@/components/app/states";
 import { ChartCard } from "@/components/charts/chart-card";
 import { ForecastChart } from "@/components/charts/forecast-chart";
@@ -11,6 +11,7 @@ import { StatTile } from "@/components/stat-tile";
 import { Select } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api, type ForecastResult, type Grain } from "@/lib/api";
+import { filtersKey } from "@/lib/filters";
 import { formatNumber, formatPct, pretty } from "@/lib/format";
 
 const GRAINS = [
@@ -32,9 +33,10 @@ export default function ForecastPage() {
   const [result, setResult] = useState<ForecastResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loadedKey, setLoadedKey] = useState("");
+  const { filters } = useFilters();
 
   // Fade the old result while a new one loads
-  const requestKey = [metric, agg, dateCol, grain, horizon].join("|");
+  const requestKey = [metric, agg, dateCol, grain, horizon, filtersKey(filters)].join("|");
   const loading = loadedKey !== requestKey && result !== null;
 
   useEffect(() => {
@@ -47,6 +49,7 @@ export default function ForecastPage() {
         agg: metric === "__count__" ? "count" : agg,
         grain: (grain || null) as Grain | null,
         horizon: horizon ? Number(horizon) : null,
+        filters,
       })
       .then((r) => active && (setResult(r), setError(null)))
       .catch((e: Error) => active && (setError(e.message), setResult(null)))
@@ -54,7 +57,7 @@ export default function ForecastPage() {
     return () => {
       active = false;
     };
-  }, [ds.id, metric, agg, dateCol, grain, horizon, requestKey]);
+  }, [ds.id, metric, agg, dateCol, grain, horizon, filters, requestKey]);
 
   if (!dates.length) {
     return (

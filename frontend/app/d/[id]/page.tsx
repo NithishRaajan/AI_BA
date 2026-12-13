@@ -6,7 +6,7 @@ import {
   AlertTriangle, ArrowRight, Lightbulb, MessageSquareText, Sparkles, TrendingDown, TrendingUp, Users,
 } from "lucide-react";
 
-import { useDataset } from "@/components/app/dataset-context";
+import { useDataset, useFilters } from "@/components/app/dataset-context";
 import { ErrorNote, PageHeader } from "@/components/app/states";
 import { ChartCard } from "@/components/charts/chart-card";
 import { ChartView } from "@/components/charts/chart-view";
@@ -16,6 +16,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api, type DashboardChart, type InsightCard } from "@/lib/api";
+import { describeFilters, filtersKey } from "@/lib/filters";
 import { formatNumber } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
@@ -56,17 +57,24 @@ export default function OverviewPage() {
   const [charts, setCharts] = useState<DashboardChart[] | null>(null);
   const [source, setSource] = useState<"ai" | "rules" | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [filteredRows, setFilteredRows] = useState<number | null>(null);
+  const { filters } = useFilters();
+  // Fade the old charts while filtered ones load
+  const requestKey = filtersKey(filters);
+  const [loadedKey, setLoadedKey] = useState(requestKey);
+  const loading = loadedKey !== requestKey && charts !== null;
 
   useEffect(() => {
     let active = true;
     api
-      .dashboard(ds.id)
-      .then((d) => active && (setCharts(d.charts), setSource(d.source)))
-      .catch((e: Error) => active && setError(e.message));
+      .dashboard(ds.id, filters)
+      .then((d) => active && (setCharts(d.charts), setSource(d.source), setFilteredRows(d.rows), setError(null)))
+      .catch((e: Error) => active && (setError(e.message), setCharts(null)))
+      .finally(() => active && setLoadedKey(requestKey));
     return () => {
       active = false;
     };
-  }, [ds.id]);
+  }, [ds.id, filters, requestKey]);
 
   const healthTone = p.health_score >= 80 ? "good" : p.health_score >= 60 ? "warning" : "bad";
 
@@ -85,7 +93,11 @@ export default function OverviewPage() {
       />
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <StatTile label="Rows" value={formatNumber(ds.rows, { compact: false })} hint={p.duplicates_removed ? `${p.duplicates_removed} duplicates removed` : "No duplicates"} />
+        {filters && filteredRows !== null ? (
+          <StatTile label="Rows (filtered)" value={formatNumber(filteredRows, { compact: false })} hint={`of ${formatNumber(ds.rows, { compact: false })} in the file`} />
+        ) : (
+          <StatTile label="Rows" value={formatNumber(ds.rows, { compact: false })} hint={p.duplicates_removed ? `${p.duplicates_removed} duplicates removed` : "No duplicates"} />
+        )}
         <StatTile label="Columns" value={String(ds.columns)} hint={`${p.roles.metrics.length} numeric · ${p.roles.dimensions.length} categories`} />
         <StatTile label="Missing cells" value={`${p.missing_percentage}%`} hint={p.missing_percentage ? "Kept as missing, not guessed" : "Complete"} />
         <div className="flex flex-col gap-1 rounded-xl bg-card p-4 ring-1 ring-border">
@@ -120,6 +132,9 @@ export default function OverviewPage() {
             )}
           </div>
           <div className="grid content-start gap-3 sm:grid-cols-2">
+            {filters && (
+              <p className="text-xs text-muted-foreground sm:col-span-2">The AI summary and these insights describe all rows; the dashboard below follows your filters.</p>
+            )}
             {p.insights.map((card, i) => (
               <InsightTile key={i} card={card} />
             ))}
@@ -129,7 +144,10 @@ export default function OverviewPage() {
 
       <section className="flex flex-col gap-4">
         <div className="flex items-center justify-between">
-          <h2 className="text-base font-semibold">Dashboard</h2>
+          <div className="min-w-0">
+            <h2 className="text-base font-semibold">Dashboard</h2>
+            {filters && <p className="truncate text-xs text-muted-foreground">Filtered: {describeFilters(filters)}</p>}
+          </div>
           {source && (
             <Badge variant="outline">
               <Sparkles aria-hidden /> {source === "ai" ? "Picked by AI" : "Picked automatically"}
@@ -145,7 +163,7 @@ export default function OverviewPage() {
           </div>
         )}
         {charts && (
-          <div className="grid gap-4 lg:grid-cols-2">
+          <div className={`grid gap-4 lg:grid-cols-2 ${loading ? "opacity-60 transition-opacity" : ""}`}>
             {charts.map((c, i) => (
               <ChartCard key={i} title={c.title} subtitle={chartSubtitle(c)} table={aggregateTable(c)}>
                 <ChartView type={c.chart_type} data={c.data} series={c.series} xKind={c.x_kind}

@@ -1,6 +1,7 @@
 # backend/main.py
 # Asyst API: per-dataset upload, profiling, charts, AI dashboard, forecasting,
 # change analysis, chat and modelling.
+import json
 import os
 import re
 import sys
@@ -184,6 +185,37 @@ def get_rows(dataset_id: str, offset: int = 0, limit: int = 100, sort: str | Non
     return {"total": int(len(df)), "columns": list(df.columns), "rows": records(df.iloc[offset:offset + limit])}
 
 
+# ---------------------------------------------------------------- global filters
+class Filters(BaseModel):
+    """Shared by Overview, Explore, Why it changed and Forecast: a date range and category values."""
+    date_column: str | None = None
+    start: str | None = None  # YYYY-MM-DD, inclusive
+    end: str | None = None    # YYYY-MM-DD, inclusive
+    categories: dict[str, list[str]] = {}
+
+
+def filtered(ds: store.Dataset, filters: Filters | None):
+    return analytics.apply_filters(ds.df, ds.date_columns, filters.model_dump() if filters else None)
+
+
+def data_end(ds: store.Dataset, filters: Filters | None, date_col: str | None):
+    if not date_col or date_col not in ds.date_columns:
+        return None
+    return analytics.data_end(ds.df, date_col, filters.model_dump() if filters else None)
+
+
+@app.get("/api/datasets/{dataset_id}/filters")
+def filter_options(dataset_id: str):
+    ds = store.get(dataset_id)
+    return analytics.filter_options(ds.df, ds.date_columns, ds.profile.get("roles", {}).get("dimensions", []))
+
+
+@app.post("/api/datasets/{dataset_id}/filters/count")
+def filter_count(dataset_id: str, filters: Filters):
+    ds = store.get(dataset_id)
+    return {"rows": int(len(filtered(ds, filters))), "total": int(len(ds.df))}
+
+
 # ---------------------------------------------------------------- charts
 class AggregateRequest(BaseModel):
     x: str
@@ -193,13 +225,15 @@ class AggregateRequest(BaseModel):
     grain: Grain | None = None
     chart_type: ChartType = "bar"
     limit: int = 20
+    filters: Filters | None = None
 
 
 @app.post("/api/datasets/{dataset_id}/aggregate")
 def aggregate(dataset_id: str, req: AggregateRequest):
     ds = store.get(dataset_id)
-    return json_safe(analytics.aggregate(ds.df, ds.date_columns, req.x, req.y, req.agg, req.breakdown or None,
-                                         req.grain, req.chart_type, max(3, min(req.limit, 50))))
+    return json_safe(analytics.aggregate(filtered(ds, req.filters), ds.date_columns, req.x, req.y, req.agg, req.breakdown or None,
+                                         req.grain, req.chart_type, max(3, min(req.limit, 50)),
+                                         last_date=data_end(ds, req.filters, req.x)))
 
 
 def _heuristic_charts(roles: dict, metrics: list) -> list:
@@ -241,9 +275,18 @@ def _valid_chart(spec: dict, roles: dict, metrics: list, columns: dict) -> bool:
     return True
 
 
-@app.get("/api/datasets/{dataset_id}/dashboard")
-def dashboard(dataset_id: str):
-    ds = store.get(dataset_id)
+# Chart choices per dataset and column roles, so changing a filter doesn't ask the AI again
+_dashboard_specs: dict[tuple, tuple[list, str]] = {}
+
+
+def _dashboard_specs_for(ds: store.Dataset) -> tuple[list, str]:
+    key = (ds.id, json.dumps(ds.profile.get("roles", {}), sort_keys=True, default=str))
+    if key not in _dashboard_specs:
+        _dashboard_specs[key] = _propose_charts(ds)
+    return _dashboard_specs[key]
+
+
+def _propose_charts(ds: store.Dataset) -> tuple[list, str]:
     roles = ds.profile.get("roles", {})
     metrics = roles.get("metrics", [])
     columns = {c["name"]: c for c in ds.profile.get("columns", [])}
@@ -274,16 +317,30 @@ def dashboard(dataset_id: str):
         if key not in seen:
             specs.append(spec)
             seen.add(key)
+    return specs[:4], source
+
+
+@app.get("/api/datasets/{dataset_id}/dashboard")
+def dashboard(dataset_id: str, filters: str | None = None):
+    """`filters` is an optional JSON-encoded Filters object."""
+    ds = store.get(dataset_id)
+    try:
+        parsed = Filters.model_validate_json(filters) if filters else None
+    except ValueError:
+        raise HTTPException(status_code=400, detail="The filters parameter is not valid JSON.")
+    df = filtered(ds, parsed)
+    specs, source = _dashboard_specs_for(ds)
 
     charts = []
-    for spec in specs[:4]:
+    for spec in specs:
         try:
-            data = analytics.aggregate(ds.df, ds.date_columns, spec["x"], spec.get("y"), spec.get("agg", "sum"),
-                                       spec.get("breakdown") or None, None, spec["chart_type"], 12)
+            data = analytics.aggregate(df, ds.date_columns, spec["x"], spec.get("y"), spec.get("agg", "sum"),
+                                       spec.get("breakdown") or None, None, spec["chart_type"], 12,
+                                       last_date=data_end(ds, parsed, spec["x"]))
             charts.append({"title": spec.get("title") or "Chart", "chart_type": spec["chart_type"], **data})
         except HTTPException:
             continue
-    return json_safe({"source": source, "charts": charts})
+    return json_safe({"source": source, "charts": charts, "rows": int(len(df))})
 
 
 # ---------------------------------------------------------------- forecasting & change analysis
@@ -293,12 +350,14 @@ class ForecastRequest(BaseModel):
     agg: Literal["sum", "mean", "count"] = "sum"
     grain: Grain | None = None
     horizon: int | None = None
+    filters: Filters | None = None
 
 
 @app.post("/api/datasets/{dataset_id}/forecast")
 def forecast(dataset_id: str, req: ForecastRequest):
     ds = store.get(dataset_id)
-    return json_safe(analytics.forecast(ds.df, ds.date_columns, req.date_column, req.metric, req.agg, req.horizon, req.grain))
+    return json_safe(analytics.forecast(filtered(ds, req.filters), ds.date_columns, req.date_column, req.metric, req.agg, req.horizon, req.grain,
+                                        last_date=data_end(ds, req.filters, req.date_column)))
 
 
 class DriversRequest(BaseModel):
@@ -307,13 +366,15 @@ class DriversRequest(BaseModel):
     agg: Literal["sum", "count"] = "sum"
     grain: Grain | None = None
     dimensions: list[str] | None = None
+    filters: Filters | None = None
 
 
 @app.post("/api/datasets/{dataset_id}/drivers")
 def drivers(dataset_id: str, req: DriversRequest):
     ds = store.get(dataset_id)
     dims = req.dimensions or ds.profile.get("roles", {}).get("dimensions", [])
-    result = analytics.drivers(ds.df, ds.date_columns, dims, req.metric, req.date_column, req.agg, req.grain)
+    result = analytics.drivers(filtered(ds, req.filters), ds.date_columns, dims, req.metric, req.date_column, req.agg, req.grain,
+                                last_date=data_end(ds, req.filters, req.date_column))
     facts = {
         "metric": result["series_label"], "current": result["current"], "previous": result["previous"],
         "change": result["change"], "change_pct": result["change_pct"],

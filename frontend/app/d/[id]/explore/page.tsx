@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { AreaChart as AreaIcon, BarChart3, LineChart as LineIcon, ScatterChart as ScatterIcon } from "lucide-react";
 
-import { useDataset } from "@/components/app/dataset-context";
+import { useDataset, useFilters } from "@/components/app/dataset-context";
 import { ErrorNote, PageHeader } from "@/components/app/states";
 import { ChartCard } from "@/components/charts/chart-card";
 import { ChartView } from "@/components/charts/chart-view";
@@ -35,6 +35,7 @@ const GRAIN_OPTIONS = [
 export default function ExplorePage() {
   const ds = useDataset();
   const { metrics, dimensions, dates, default_metric } = ds.profile.roles;
+  const { filters } = useFilters();
 
   const [type, setType] = useState<ChartType>(dates.length ? "line" : "bar");
   const [x, setX] = useState<string>(dates[0] ?? dimensions[0] ?? ds.profile.columns[0]?.name ?? "");
@@ -71,6 +72,7 @@ export default function ExplorePage() {
           grain: isTime && grain ? (grain as Grain) : null,
           chart_type: type,
           limit: 20,
+          filters,
         })
         .then((r) => active && (setResult(r), setError(null)))
         .catch((e: Error) => active && setError(e.message))
@@ -80,7 +82,7 @@ export default function ExplorePage() {
       active = false;
       clearTimeout(timer);
     };
-  }, [ds.id, type, effectiveX, effectiveY, agg, breakdown, grain, isTime]);
+  }, [ds.id, type, effectiveX, effectiveY, agg, breakdown, grain, isTime, filters]);
 
   const title =
     type === "scatter"

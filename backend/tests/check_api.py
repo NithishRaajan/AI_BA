@@ -90,9 +90,57 @@ FAKE[:] = [json.dumps({"charts": [
 r = client.get(f"/api/datasets/{did}/dashboard"); j = r.json()
 check("dashboard 4 charts, invalid dropped", r.status_code == 200 and len(j["charts"]) == 4 and j["source"] == "ai"
       and all(c["title"] != "Bad" for c in j["charts"]), [c["title"] for c in j.get("charts", [])])
+n_calls = len(CALLS)
+r = client.get(f"/api/datasets/{did}/dashboard")
+check("dashboard chart choice cached", r.status_code == 200 and r.json()["source"] == "ai" and len(CALLS) == n_calls)
+main._dashboard_specs.clear()
 FAKE[:] = [llm.LLMUnavailable("offline")]
 r = client.get(f"/api/datasets/{did}/dashboard")
 check("dashboard works without AI", r.status_code == 200 and len(r.json()["charts"]) == 4 and r.json()["source"] == "rules")
+
+# global filters: date range + category values, shared by Overview, Explore, Why it changed and Forecast
+r = client.get(f"/api/datasets/{did}/filters"); j = r.json()
+cats = {c["column"]: c for c in j.get("categories", [])}
+check("filter options", r.status_code == 200 and j["dates"] == [{"column": "order_date", "min": "2024-01-01", "max": "2025-12-31"}]
+      and {v["value"] for v in cats["region"]["values"]} == {"North", "South", "East", "West"}, j.get("dates"))
+north = {"categories": {"region": ["North"]}}
+r = client.post(f"/api/datasets/{did}/filters/count", json=north)
+check("filter count", r.status_code == 200 and r.json() == {"rows": int((df["Region"] == "North").sum()), "total": len(df)}, r.json())
+r = client.post(f"/api/datasets/{did}/aggregate", json={"x": "region", "y": "sales", "agg": "sum", "filters": {"categories": {"region": ["North", "East"]}}})
+check("aggregate with category filter", r.status_code == 200 and sorted(d["x"] for d in r.json()["data"]) == ["East", "North"], r.json().get("data"))
+y2025 = {"date_column": "order_date", "start": "2025-01-01", "end": "2025-12-31"}
+r = client.post(f"/api/datasets/{did}/aggregate", json={"x": "order_date", "y": "sales", "agg": "sum", "chart_type": "line", "grain": "month", "filters": y2025})
+j = r.json(); check("aggregate with date filter", r.status_code == 200 and len(j["data"]) == 12 and j["data"][0]["x"] == "2025-01", (len(j.get("data", [])), j.get("data", [{}])[0]))
+r = client.post(f"/api/datasets/{did}/aggregate", json={"x": "order_date", "agg": "count", "chart_type": "line", "grain": "day",
+                "filters": {"date_column": "order_date", "start": "2025-03-10", "end": "2025-03-11"}})
+stored = main.store.get(did).df["order_date"].dt.strftime("%Y-%m-%d").value_counts()
+check("date filter end is inclusive", r.status_code == 200 and [d["s0"] for d in r.json()["data"]] == [stored["2025-03-10"], stored["2025-03-11"]], r.json().get("data"))
+n_calls = len(CALLS)
+r = client.get(f"/api/datasets/{did}/dashboard", params={"filters": json.dumps(north)}); j = r.json()
+check("dashboard with filters", r.status_code == 200 and j["rows"] == int((df["Region"] == "North").sum()) and len(j["charts"]) == 4
+      and len(CALLS) == n_calls, j.get("rows"))
+r = client.post(f"/api/datasets/{did}/forecast", json={"date_column": "order_date", "metric": "sales", "grain": "month",
+                "filters": {**y2025, "categories": {"region": ["West"]}}}); j = r.json()
+check("forecast with filters (Dec not treated as partial)", r.status_code == 200 and j["rows"][0]["x"] == "2025-01" and j["forecast"][0]["x"] == "2026-01"
+      and j["partial_period_dropped"] is None, j.get("partial_period_dropped"))
+r = client.post(f"/api/datasets/{did}/forecast", json={"date_column": "order_date", "metric": "sales", "grain": "month",
+                "filters": {"date_column": "order_date", "end": "2025-06-15"}}); j = r.json()
+check("forecast filter end makes partial period", r.status_code == 200 and j["partial_period_dropped"] == "2025-06" and j["forecast"][0]["x"] == "2025-06", j.get("partial_period_dropped"))
+r = client.post(f"/api/datasets/{did}/drivers", json={"date_column": "order_date", "metric": "sales", "grain": "month",
+                "filters": {"categories": {"region": ["West"]}}}); j = r.json()
+region_rows = [b for b in j.get("breakdowns", []) if b["dimension"] == "region"]
+check("drivers with filters", r.status_code == 200 and j["current"]["label"] == "2025-12" and j["change"] < 0 and [x["value"] for x in region_rows[0]["rows"]] == ["West"], j.get("change_pct"))
+bad = [
+    ("no rows match", {"categories": {"region": ["Mars"]}}),
+    ("bad date", {"date_column": "order_date", "start": "not-a-date"}),
+    ("start after end", {"date_column": "order_date", "start": "2025-02-01", "end": "2025-01-01"}),
+    ("non-date column", {"date_column": "region", "start": "2025-01-01"}),
+    ("unknown column", {"categories": {"nope": ["x"]}}),
+]
+for name, f in bad:
+    r = client.post(f"/api/datasets/{did}/aggregate", json={"x": "region", "agg": "count", "filters": f})
+    check(f"filter {name} -> 400", r.status_code == 400, r.text[:120])
+check("dashboard bad filters JSON -> 400", client.get(f"/api/datasets/{did}/dashboard", params={"filters": "{oops"}).status_code == 400)
 
 # forecast
 t = time.time()

@@ -100,6 +100,20 @@ export interface DatasetListItem {
   health_score: number | null;
 }
 
+/** Global filters shared by Overview, Explore, Why it changed and Forecast. Dates are YYYY-MM-DD, inclusive. */
+export interface Filters {
+  date_column?: string | null;
+  start?: string | null;
+  end?: string | null;
+  /** Column -> values to keep (any of them). */
+  categories?: Record<string, string[]>;
+}
+
+export interface FilterOptions {
+  dates: { column: string; min: string; max: string }[];
+  categories: { column: string; values: { value: string; count: number }[]; truncated: boolean }[];
+}
+
 export interface Series {
   key: string;
   name: string;
@@ -291,12 +305,17 @@ export const api = {
     Object.entries(params).forEach(([k, v]) => v !== undefined && v !== "" && q.set(k, String(v)));
     return request<{ total: number; columns: string[]; rows: Record<string, string | number | null>[] }>(`/api/datasets/${id}/rows?${q}`);
   },
-  aggregate: (id: string, body: { x: string; y?: string | null; agg: Agg; breakdown?: string | null; grain?: Grain | null; chart_type: ChartType; limit?: number }) =>
+  filterOptions: (id: string) => request<FilterOptions>(`/api/datasets/${id}/filters`),
+  filterCount: (id: string, filters: Filters) => request<{ rows: number; total: number }>(`/api/datasets/${id}/filters/count`, json(filters)),
+  aggregate: (id: string, body: { x: string; y?: string | null; agg: Agg; breakdown?: string | null; grain?: Grain | null; chart_type: ChartType; limit?: number; filters?: Filters | null }) =>
     request<AggregateResult>(`/api/datasets/${id}/aggregate`, json(body)),
-  dashboard: (id: string) => request<{ source: "ai" | "rules"; charts: DashboardChart[] }>(`/api/datasets/${id}/dashboard`),
-  forecast: (id: string, body: { date_column: string; metric: string | null; agg: "sum" | "mean" | "count"; grain?: Grain | null; horizon?: number | null }) =>
+  dashboard: (id: string, filters?: Filters | null) =>
+    request<{ source: "ai" | "rules"; charts: DashboardChart[]; rows: number }>(
+      `/api/datasets/${id}/dashboard${filters ? `?filters=${encodeURIComponent(JSON.stringify(filters))}` : ""}`
+    ),
+  forecast: (id: string, body: { date_column: string; metric: string | null; agg: "sum" | "mean" | "count"; grain?: Grain | null; horizon?: number | null; filters?: Filters | null }) =>
     request<ForecastResult>(`/api/datasets/${id}/forecast`, json(body)),
-  drivers: (id: string, body: { date_column: string; metric: string | null; agg: "sum" | "count"; grain?: Grain | null }) =>
+  drivers: (id: string, body: { date_column: string; metric: string | null; agg: "sum" | "count"; grain?: Grain | null; filters?: Filters | null }) =>
     request<DriversResult>(`/api/datasets/${id}/drivers`, json(body)),
   chat: (id: string, question: string, history: ChatTurn[]) => request<ChatResponse>(`/api/datasets/${id}/chat`, json({ question, history })),
   regression: (id: string, target?: string | null) => request<RegressionResult>(`/api/datasets/${id}/regression`, json({ target: target || null })),
