@@ -13,6 +13,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { api, type DriversResult, type Grain } from "@/lib/api";
 import { filtersKey } from "@/lib/filters";
 import { formatNumber, formatSigned, pretty } from "@/lib/format";
+import { isRatioMetric } from "@/lib/metrics";
 
 const GRAINS = [
   { value: "", label: "Automatic" },
@@ -73,7 +74,7 @@ export default function InsightsPage() {
 
       <div className="grid gap-3 rounded-xl bg-card p-4 ring-1 ring-border sm:grid-cols-3">
         <Select label="Metric" value={metric} onChange={setMetric}
-          options={[...metrics.map((m) => ({ value: m, label: `Total ${pretty(m).toLowerCase()}` })), { value: "__count__", label: "Number of rows" }]} />
+          options={[...metrics.filter((m) => !isRatioMetric(ds.profile, m)).map((m) => ({ value: m, label: `Total ${pretty(m).toLowerCase()}` })), { value: "__count__", label: "Number of rows" }]} />
         <Select label="Date column" value={dateCol} onChange={setDateCol} options={dates.map((d) => ({ value: d, label: pretty(d) }))} />
         <Select label="Compare by" value={grain} onChange={setGrain} options={GRAINS} />
       </div>

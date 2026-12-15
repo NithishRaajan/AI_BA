@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Check, ChevronLeft, ChevronRight, Download, GitBranch, Loader2, Pencil, Sparkles, X } from "lucide-react";
+import { Calculator, Check, ChevronLeft, ChevronRight, Download, GitBranch, Loader2, Pencil, Plus, Sparkles, Trash2, X } from "lucide-react";
 
 import { useDataset, useDatasetState } from "@/components/app/dataset-context";
 import { ErrorNote, PageHeader, Panel } from "@/components/app/states";
@@ -30,6 +30,12 @@ function describeSource(s: FileSource): string {
 }
 
 function ColumnSummary({ c }: { c: ColumnProfile }) {
+  if (c.formula)
+    return (
+      <span className="tabular">
+        = {c.formula} · {formatNumber(Number(c.stats.min))} – {formatNumber(Number(c.stats.max))}
+      </span>
+    );
   if (c.role === "date") return <>{c.stats.min} → {c.stats.max}</>;
   if (c.role === "metric" || (c.role === "id" && c.stats.median !== undefined))
     return (
@@ -99,13 +105,15 @@ function ColumnRow({ c, busy, onChange }: { c: ColumnProfile; busy: boolean; onC
         <div className="flex items-center gap-2">
           <Select
             value={c.role}
-            disabled={busy}
+            disabled={busy || !!c.formula}
             onChange={(v) => void onChange({ role: v as Role })}
             options={ROLE_OPTIONS}
             className="w-32"
           />
           {busy && !editing ? (
             <Loader2 className="size-4 animate-spin text-muted-foreground" aria-label="Updating" />
+          ) : c.formula ? (
+            <Badge title={`Custom metric: ${c.formula}`}>custom metric</Badge>
           ) : c.overridden ? (
             <Badge title="You set this type">
               set by you
@@ -216,6 +224,100 @@ function FixesPanel({ ds }: { ds: Dataset }) {
   );
 }
 
+const METRIC_EXAMPLES = ["profit / sales", "units * unit_price", "(sales - cost) / sales"];
+
+function MetricsPanel({ ds, onChange }: { ds: Dataset; onChange: (next: Dataset) => void }) {
+  const [name, setName] = useState("");
+  const [formula, setFormula] = useState("");
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const metrics = ds.metrics ?? [];
+  const numberColumns = ds.profile.columns.filter((c) => c.role === "metric").map((c) => c.name);
+
+  const run = async (key: string, call: () => Promise<Dataset>): Promise<boolean> => {
+    setBusy(key);
+    setError(null);
+    try {
+      onChange(await call());
+      return true;
+    } catch (e) {
+      setError((e as Error).message);
+      return false;
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const add = async () => {
+    if (await run("add", () => api.addMetric(ds.id, name, formula))) {
+      setName("");
+      setFormula("");
+    }
+  };
+
+  return (
+    <Panel className="p-4">
+      <div className="flex items-start gap-2">
+        <Calculator className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden />
+        <div>
+          <h2 className="text-sm font-medium">Custom metrics</h2>
+          <p className="text-xs text-muted-foreground">
+            Define a metric once, e.g. margin = profit / sales. It is calculated for every row and shows up in Explore, Forecast, Why it changed and Ask AI.
+            Ratios (with a /) are shown as averages, and Why it changed, which explains totals, leaves them out.
+          </p>
+        </div>
+      </div>
+      {metrics.length > 0 && (
+        <ul className="mt-3 flex flex-col divide-y">
+          {metrics.map((m) => (
+            <li key={m.name} className="flex items-center gap-3 py-2">
+              <span className="text-sm font-medium">{pretty(m.name)}</span>
+              <code className="min-w-0 flex-1 truncate text-xs text-muted-foreground">= {m.formula}</code>
+              <Button variant="ghost" size="icon-sm" disabled={busy !== null} onClick={() => void run(m.name, () => api.deleteMetric(ds.id, m.name))}
+                aria-label={`Delete ${pretty(m.name)}`}>
+                {busy === m.name ? <Loader2 className="animate-spin" /> : <Trash2 />}
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <form
+        className="mt-3 flex flex-wrap items-end gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void add();
+        }}
+      >
+        <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+          Name
+          <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="margin" className="w-36" disabled={busy !== null} />
+        </label>
+        <label className="flex min-w-56 flex-1 flex-col gap-1 text-xs text-muted-foreground">
+          Formula
+          <Input value={formula} onChange={(e) => setFormula(e.target.value)} placeholder={METRIC_EXAMPLES[metrics.length % METRIC_EXAMPLES.length]}
+            className="font-mono" disabled={busy !== null} />
+        </label>
+        <Button type="submit" size="sm" disabled={busy !== null || !name.trim() || !formula.trim()}>
+          {busy === "add" ? <Loader2 className="animate-spin" /> : <Plus />} Add metric
+        </Button>
+      </form>
+      {numberColumns.length > 0 && (
+        <div className="mt-2 flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
+          <span>Insert:</span>
+          {numberColumns.map((c) => (
+            <button key={c} type="button" onClick={() => setFormula((f) => (f.trim() ? `${f.trimEnd()} ${c}` : c))}
+              className="rounded-md px-1.5 py-0.5 font-mono ring-1 ring-border hover:bg-muted">
+              {c}
+            </button>
+          ))}
+          <span className="ml-1">and use + − * / ( )</span>
+        </div>
+      )}
+      {error && <ErrorNote message={error} className="mt-3" />}
+    </Panel>
+  );
+}
+
 export default function DataPage() {
   const ds = useDataset();
   const { replace } = useDatasetState();
@@ -271,6 +373,14 @@ export default function DataPage() {
             Wrong type or unclear name? Pick another type or click the pencil to rename. Overview, insights, charts and Ask AI update right away.
           </p>
           <FixesPanel ds={ds} />
+          <MetricsPanel
+            ds={ds}
+            onChange={(next) => {
+              replace(next);
+              setPage(null);
+              setSort(null);
+            }}
+          />
           {columnError && <ErrorNote message={columnError} />}
           <div className="overflow-x-auto rounded-xl bg-card ring-1 ring-border">
             <table className="w-full text-sm">

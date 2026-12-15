@@ -13,6 +13,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { api, type ForecastResult, type Grain } from "@/lib/api";
 import { filtersKey } from "@/lib/filters";
 import { formatNumber, formatPct, pretty } from "@/lib/format";
+import { isRatioMetric } from "@/lib/metrics";
 
 const GRAINS = [
   { value: "", label: "Automatic" },
@@ -77,7 +78,11 @@ export default function ForecastPage() {
       <PageHeader title="Forecast" description="Picks the model that best predicted your recent history, then projects forward with a likely range." />
 
       <div className="grid gap-3 rounded-xl bg-card p-4 ring-1 ring-border sm:grid-cols-2 lg:grid-cols-5">
-        <Select label="Metric" value={metric} onChange={setMetric}
+        <Select label="Metric" value={metric}
+          onChange={(v) => {
+            setMetric(v);
+            if (isRatioMetric(ds.profile, v)) setAgg("mean");
+          }}
           options={[...metrics.map((m) => ({ value: m, label: pretty(m) })), { value: "__count__", label: "Number of rows" }]} />
         <Select label="Calculation" value={agg} onChange={(v) => setAgg(v as "sum" | "mean")} disabled={metric === "__count__"}
           options={[{ value: "sum", label: "Total per period" }, { value: "mean", label: "Average per period" }]} />

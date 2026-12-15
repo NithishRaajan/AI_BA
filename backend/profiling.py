@@ -126,7 +126,9 @@ def clean(df: pd.DataFrame):
 
 
 def build_profile(df: pd.DataFrame, date_columns: list, duplicates_removed: int, raw_nulls: dict,
-                  overrides: dict | None = None) -> dict:
+                  overrides: dict | None = None, calculated: dict | None = None) -> dict:
+    """`calculated` maps custom metric columns to their formulas (shown on the Data page and to the chat)."""
+    calculated = calculated or {}
     n_rows = len(df)
     total_cells = int(df.size)
     missing_cells = int(sum(raw_nulls.values()))
@@ -190,14 +192,17 @@ def build_profile(df: pd.DataFrame, date_columns: list, duplicates_removed: int,
                 "severity": "serious" if nulls / n_rows > 0.5 else "warning",
                 "message": f"'{col}' is missing in {100 * nulls / n_rows:.0f}% of rows.",
             })
-        if overrides and col in overrides:
+        if col in calculated:
+            info["formula"] = calculated[col]
+        elif overrides and col in overrides:
             info["overridden"] = True
         columns.append(info)
 
     metric_cols = [c["name"] for c in columns if c["role"] == "metric"]
     dim_cols = sorted((c for c in columns if c["role"] == "dimension"), key=lambda c: c["unique"])
     dim_cols = [c["name"] for c in dim_cols if c["unique"] >= 2]
-    default_metric = pick_default_target(df, date_columns)
+    # The main metric stays a column from the file, so adding a custom metric doesn't change the Overview
+    default_metric = pick_default_target(df.drop(columns=[c for c in calculated if c in df.columns]), date_columns)
     if default_metric not in metric_cols:  # e.g. the user marked it as an ID
         default_metric = metric_cols[0] if metric_cols else None
 

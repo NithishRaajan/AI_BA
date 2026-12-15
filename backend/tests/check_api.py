@@ -332,6 +332,53 @@ store._cache.clear()
 j = client.get(f"/api/datasets/{v3['id']}").json()
 check("version info survives reload", j["parent_id"] == v2["id"] and j["version"] == 3 and len(j["fixes"]) == 2, {k: j.get(k) for k in ("parent_id", "version")})
 
+# custom metrics: defined once, usable in Explore, Forecast and the chat schema
+import chatbot
+r = client.post(f"/api/datasets/{did}/metrics", json={"name": "Revenue", "formula": "Units * Unit Price"}); j = r.json()
+cols = {c["name"]: c for c in j.get("profile", {}).get("columns", [])}
+check("add metric", r.status_code == 200 and cols.get("revenue", {}).get("formula") == "units * unit_price"
+      and cols["revenue"]["role"] == "metric" and "revenue" in j["profile"]["roles"]["metrics"], r.text[:200])
+check("main metric unchanged", j["profile"]["roles"]["default_metric"] == "sales", j["profile"]["roles"]["default_metric"])
+row = client.get(f"/api/datasets/{did}/rows", params={"limit": 1}).json()["rows"][0]
+check("metric computed per row", abs(row["revenue"] - row["units"] * row["unit_price"]) < 1e-6, row)
+r = client.post(f"/api/datasets/{did}/metrics", json={"name": "margin", "formula": "(sales - revenue) / sales"})
+check("metric on a metric", r.status_code == 200 and any(c["name"] == "margin" for c in r.json()["profile"]["columns"]), r.text[:160])
+r = client.post(f"/api/datasets/{did}/aggregate", json={"x": "region", "y": "revenue", "agg": "sum"})
+check("metric in Explore", r.status_code == 200 and len(r.json()["data"]) == 4)
+r = client.post(f"/api/datasets/{did}/forecast", json={"date_column": "order_date", "metric": "revenue", "grain": "month"})
+check("metric in Forecast", r.status_code == 200 and len(r.json()["forecast"]) > 0, r.text[:120])
+schema = chatbot.schema_text(store.get(did))
+check("metric in chat schema", "custom metric = units * unit_price" in schema and "a ratio" in schema, schema[-300:])
+bad = {"unknown column": "sales / nope", "text column": "region * 2", "syntax": "sales *", "code": "__import__('os')",
+       "function call": "abs(sales)", "power": "sales ** 2", "no column": "1 + 2"}
+codes = {k: client.post(f"/api/datasets/{did}/metrics", json={"name": f"m_{i}", "formula": f}).status_code for i, (k, f) in enumerate(bad.items())}
+check("bad formulas -> 400", set(codes.values()) == {400}, codes)
+check("duplicate name -> 400", client.post(f"/api/datasets/{did}/metrics", json={"name": "Sales", "formula": "units"}).status_code == 400)
+check("empty name -> 400", client.post(f"/api/datasets/{did}/metrics", json={"name": " ", "formula": "units"}).status_code == 400)
+check("all-zero divisor -> 400", client.post(f"/api/datasets/{did}/metrics", json={"name": "z", "formula": "sales / (units - units)"}).status_code == 400)
+r = client.patch(f"/api/datasets/{did}/columns/units", json={"role": "dimension"})
+check("used column keeps number type", r.status_code == 400 and "revenue" in r.json()["detail"], r.text[:160])
+check("metric keeps number type", client.patch(f"/api/datasets/{did}/columns/margin", json={"role": "text"}).status_code == 400)
+r = client.patch(f"/api/datasets/{did}/columns/units", json={"name": "Qty"})
+cols = {c["name"]: c for c in r.json().get("profile", {}).get("columns", [])}
+check("rename follows into formula", r.status_code == 200 and cols.get("revenue", {}).get("formula") == "qty * unit_price", cols.get("revenue"))
+store._cache.clear()
+j = client.get(f"/api/datasets/{did}").json()
+check("metrics survive reload", [c["name"] for c in j["profile"]["columns"] if c.get("formula")] == ["revenue", "margin"])
+r = client.delete(f"/api/datasets/{did}/metrics/revenue")
+check("can't delete a metric in use", r.status_code == 400 and "margin" in r.json()["detail"], r.text[:160])
+check("unknown metric -> 404", client.delete(f"/api/datasets/{did}/metrics/sales").status_code == 404)
+client.delete(f"/api/datasets/{did}/metrics/margin"); r = client.delete(f"/api/datasets/{did}/metrics/revenue")
+check("delete metrics", r.status_code == 200 and not any(c.get("formula") for c in r.json()["profile"]["columns"])
+      and "revenue" not in client.get(f"/api/datasets/{did}/rows", params={"limit": 1}).json()["columns"])
+r = client.post(f"/api/datasets/{mid}/metrics", json={"name": "double", "formula": "amount * 2"})
+fix_ids = {f["column"] for f in client.get(f"/api/datasets/{mid}/fixes").json()["fixes"]}
+check("no fixes on metric columns", r.status_code == 200 and "double" not in fix_ids, fix_ids)
+r = client.post(f"/api/datasets/{mid}/fixes", json={"fix_id": "fill_missing:amount"}); j = r.json()
+cols = {c["name"]: c for c in j.get("profile", {}).get("columns", [])}
+check("fix recomputes metrics", r.status_code == 200 and cols.get("double", {}).get("null_count") == 0
+      and cols["double"].get("formula") == "amount * 2", cols.get("double"))
+
 check("delete", client.delete(f"/api/datasets/{did}").status_code == 200 and client.get(f"/api/datasets/{did}").status_code == 404)
 
 print(f"\n{sum(ok_count)}/{len(ok_count)} checks passed")

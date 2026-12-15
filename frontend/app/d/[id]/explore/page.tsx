@@ -13,6 +13,7 @@ import { Select } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api, type AggregateResult, type Agg, type ChartType, type Grain } from "@/lib/api";
 import { pretty } from "@/lib/format";
+import { isRatioMetric } from "@/lib/metrics";
 
 const AGG_OPTIONS: { value: Agg; label: string }[] = [
   { value: "sum", label: "Sum" },
@@ -109,7 +110,11 @@ export default function ExplorePage() {
         />
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
           <Select label={type === "scatter" ? "X value" : "Group by"} value={effectiveX} onChange={setX} options={xOptions} />
-          <Select label={type === "scatter" ? "Y value" : "Value"} value={effectiveY} onChange={setY}
+          <Select label={type === "scatter" ? "Y value" : "Value"} value={effectiveY}
+            onChange={(v) => {
+              setY(v);
+              if (isRatioMetric(ds.profile, v) && agg === "sum") setAgg("mean");
+            }}
             options={metrics.filter((m) => type !== "scatter" || m !== effectiveX).map((m) => ({ value: m, label: pretty(m) }))}
             disabled={agg === "count" && type !== "scatter"} />
           {type !== "scatter" && <Select label="Calculation" value={agg} onChange={(v) => setAgg(v as Agg)} options={AGG_OPTIONS} />}

@@ -18,6 +18,7 @@ import analytics
 import cleaning
 import config
 import llm
+import metrics as custom_metrics
 import store
 from chatbot import router as chatbot_router
 from data_utils import json_safe, records
@@ -119,6 +120,22 @@ def delete_dataset(dataset_id: str):
 ColumnRole = Literal["date", "id", "metric", "dimension", "text"]
 
 
+def refresh(ds: store.Dataset, df, date_columns: list, overrides: dict) -> dict:
+    """Profile + insight cards for changed data, keeping how the file was read and the custom metric formulas."""
+    raw_nulls = {c: int(df[c].isna().sum()) for c in df.columns}
+    calculated = {m["name"]: m["formula"] for m in ds.metrics}
+    profile = build_profile(df, date_columns, ds.profile.get("duplicates_removed", 0), raw_nulls, overrides, calculated)
+    if "source" in ds.profile:
+        profile["source"] = ds.profile["source"]
+    profile["insights"] = analytics.auto_insights(df, profile)
+    return profile
+
+
+def without_calculated(ds: store.Dataset):
+    """The rows as uploaded (no custom metric columns): cleaning works on these, metrics are computed after."""
+    return ds.df.drop(columns=[m["name"] for m in ds.metrics if m["name"] in ds.df.columns])
+
+
 class ColumnChange(BaseModel):
     role: ColumnRole | None = None
     name: str | None = None
@@ -130,12 +147,17 @@ def update_column(dataset_id: str, column: str, req: ColumnChange):
     ds = store.get(dataset_id)
     if req.role is None and not (req.name and req.name.strip()):
         raise HTTPException(status_code=400, detail="Send a new type (role) or a new name.")
-    df, dates, overrides, _ = change_column(ds.df, ds.date_columns, ds.role_overrides, column, req.role, req.name)
-    raw_nulls = {c: int(df[c].isna().sum()) for c in df.columns}
-    profile = build_profile(df, dates, ds.profile.get("duplicates_removed", 0), raw_nulls, overrides)
-    if "source" in ds.profile:
-        profile["source"] = ds.profile["source"]
-    profile["insights"] = analytics.auto_insights(df, profile)
+    if req.role not in (None, "metric"):
+        if any(m["name"] == column for m in ds.metrics):
+            raise HTTPException(status_code=400, detail=f"'{column}' is a custom metric, so it stays a number. Delete it instead if you don't need it.")
+        users = custom_metrics.users_of(ds.metrics, column)
+        if users:
+            raise HTTPException(status_code=400, detail=f"'{column}' is used by the custom metric {', '.join(repr(u) for u in users)}. Delete that metric first.")
+    df, dates, overrides, name = change_column(ds.df, ds.date_columns, ds.role_overrides, column, req.role, req.name)
+    if name != column:
+        ds.metrics = custom_metrics.rename(ds.metrics, column, name)
+    df = custom_metrics.recompute(df, ds.metrics)  # e.g. text that became numbers
+    profile = refresh(ds, df, dates, overrides)
     ds.df, ds.date_columns, ds.role_overrides, ds.profile = df, dates, overrides, profile
     ds.insight = summarize(ds.name, profile)
     ds.ml = {}  # trained models used the old columns
@@ -148,7 +170,7 @@ def update_column(dataset_id: str, column: str, req: ColumnChange):
 def list_fixes(dataset_id: str):
     """Suggested cleaning fixes. Nothing changes until one is applied."""
     ds = store.get(dataset_id)
-    return json_safe({"fixes": cleaning.suggest(ds.df, ds.date_columns, ds.role_overrides)})
+    return json_safe({"fixes": cleaning.suggest(without_calculated(ds), ds.date_columns, ds.role_overrides)})
 
 
 class FixRequest(BaseModel):
@@ -159,19 +181,53 @@ class FixRequest(BaseModel):
 def apply_fix(dataset_id: str, req: FixRequest):
     """Apply one fix as a NEW dataset version; the dataset it was made from stays unchanged."""
     ds = store.get(dataset_id)
-    df, fix = cleaning.apply(ds.df, ds.date_columns, ds.role_overrides, req.fix_id)
-    raw_nulls = {c: int(df[c].isna().sum()) for c in df.columns}
-    profile = build_profile(df, ds.date_columns, ds.profile.get("duplicates_removed", 0), raw_nulls, ds.role_overrides)
-    if "source" in ds.profile:
-        profile["source"] = ds.profile["source"]
-    profile["insights"] = analytics.auto_insights(df, profile)
+    df, fix = cleaning.apply(without_calculated(ds), ds.date_columns, ds.role_overrides, req.fix_id)
+    df = custom_metrics.recompute(df, ds.metrics)
+    profile = refresh(ds, df, ds.date_columns, ds.role_overrides)
     version = ds.version + 1
     base_name = re.sub(r" \(v\d+\)$", "", ds.name)
     name = f"{base_name} (v{version})"
     new = store.create(name, df, ds.date_columns, profile, summarize(name, profile),
                        role_overrides=dict(ds.role_overrides), parent_id=ds.id, version=version,
+                       metrics=[dict(m) for m in ds.metrics],
                        fixes=[*ds.fixes, {"id": fix["id"], "title": fix["title"], "affected_rows": fix["affected_rows"]}])
     return dataset_payload(new)
+
+
+# ---------------------------------------------------------------- custom metrics (Data page)
+class MetricRequest(BaseModel):
+    name: str
+    formula: str
+
+
+@app.post("/api/datasets/{dataset_id}/metrics")
+def add_metric(dataset_id: str, req: MetricRequest):
+    """Define a metric like margin = profit / sales once; it becomes a number column everywhere."""
+    ds = store.get(dataset_id)
+    df, metric = custom_metrics.add(ds.df, ds.metrics, req.name, req.formula)
+    ds.metrics = [*ds.metrics, metric]
+    overrides = {**ds.role_overrides, metric["name"]: "metric"}
+    ds.profile = refresh(ds, df, ds.date_columns, overrides)
+    ds.df, ds.role_overrides, ds.ml = df, overrides, {}
+    store.save(ds)
+    return dataset_payload(ds)
+
+
+@app.delete("/api/datasets/{dataset_id}/metrics/{name}")
+def delete_metric(dataset_id: str, name: str):
+    ds = store.get(dataset_id)
+    if not any(m["name"] == name for m in ds.metrics):
+        raise HTTPException(status_code=404, detail=f"There is no custom metric called '{name}'.")
+    users = custom_metrics.users_of(ds.metrics, name)
+    if users:
+        raise HTTPException(status_code=400, detail=f"'{name}' is used by the custom metric {', '.join(repr(u) for u in users)}. Delete that one first.")
+    ds.metrics = [m for m in ds.metrics if m["name"] != name]
+    overrides = {k: v for k, v in ds.role_overrides.items() if k != name}
+    df = ds.df.drop(columns=[name])
+    ds.profile = refresh(ds, df, ds.date_columns, overrides)
+    ds.df, ds.role_overrides, ds.ml = df, overrides, {}
+    store.save(ds)
+    return dataset_payload(ds)
 
 
 @app.get("/api/datasets/{dataset_id}/rows")

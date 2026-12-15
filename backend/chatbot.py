@@ -93,6 +93,10 @@ def schema_text(ds: store.Dataset) -> str:
         elif role in ("dimension", "text"):
             tops = ", ".join(repr(t["value"]) for t in stats.get("top", [])[:8])
             extra = f"{c['unique']} distinct, e.g. {tops}"
+        if c.get("formula"):
+            extra += f"; custom metric = {c['formula']} per row"
+            if "/" in c["formula"]:
+                extra += " (a ratio: for groups or totals compute it from summed parts, not SUM of this column)"
         lines.append(f"- {name} ({dtype}, {role}) {extra}")
     return "\n".join(lines)
 

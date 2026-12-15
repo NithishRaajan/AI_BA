@@ -31,6 +31,8 @@ class Dataset:
     parent_id: str | None = None
     version: int = 1
     fixes: list = field(default_factory=list)
+    # Custom metrics (calculated columns): [{"name", "formula", "columns"}], in the order they were defined
+    metrics: list = field(default_factory=list)
     # Trained AutoML state (not persisted)
     ml: dict = field(default_factory=dict)
 
@@ -44,6 +46,7 @@ class Dataset:
             "parent_id": self.parent_id,
             "version": self.version,
             "fixes": self.fixes,
+            "metrics": self.metrics,
         }
 
 
@@ -93,6 +96,7 @@ def save(ds: Dataset) -> None:
             "parent_id": ds.parent_id,
             "version": ds.version,
             "fixes": ds.fixes,
+            "metrics": ds.metrics,
         }), f)
     with _lock:
         _cache[ds.id] = ds
@@ -122,6 +126,7 @@ def get(dataset_id: str) -> Dataset:
         parent_id=meta.get("parent_id"),
         version=meta.get("version", 1),
         fixes=meta.get("fixes", []),
+        metrics=meta.get("metrics", []),
     )
     with _lock:
         _cache[dataset_id] = ds

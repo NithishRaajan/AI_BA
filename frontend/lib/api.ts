@@ -15,6 +15,8 @@ export interface ColumnProfile {
   unique: number;
   /** True when the user picked this column's type on the Data page. */
   overridden?: boolean;
+  /** Set on custom metrics: the formula they are calculated with, per row (e.g. "profit / sales"). */
+  formula?: string;
   stats: {
     min?: number | string | null;
     max?: number | string | null;
@@ -77,6 +79,15 @@ export interface Dataset {
   version?: number;
   /** Fixes applied so far, oldest first. */
   fixes?: AppliedFix[];
+  /** Custom metrics defined on the Data page, in the order they were added. */
+  metrics?: CustomMetric[];
+}
+
+export interface CustomMetric {
+  name: string;
+  formula: string;
+  /** Columns the formula uses. */
+  columns: string[];
 }
 
 export interface AppliedFix {
@@ -300,6 +311,9 @@ export const api = {
     }),
   fixes: (id: string) => request<{ fixes: CleaningFix[] }>(`/api/datasets/${id}/fixes`),
   applyFix: (id: string, fixId: string) => request<Dataset>(`/api/datasets/${id}/fixes`, json({ fix_id: fixId })),
+  addMetric: (id: string, name: string, formula: string) => request<Dataset>(`/api/datasets/${id}/metrics`, json({ name, formula })),
+  deleteMetric: (id: string, name: string) =>
+    request<Dataset>(`/api/datasets/${id}/metrics/${encodeURIComponent(name)}`, { method: "DELETE" }),
   rows: (id: string, params: { offset?: number; limit?: number; sort?: string; desc?: boolean }) => {
     const q = new URLSearchParams();
     Object.entries(params).forEach(([k, v]) => v !== undefined && v !== "" && q.set(k, String(v)));
