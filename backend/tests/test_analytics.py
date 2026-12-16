@@ -196,3 +196,32 @@ def test_drivers_needs_a_previous_period():
 def test_drivers_rejects_mean():
     with pytest.raises(HTTPException):
         analytics.drivers(_two_months(), ["day"], ["region"], "sales", "day", agg="mean")
+
+
+# ---------------------------------------------------------------- anomalies
+def _daily(values):
+    return pd.Series(values, index=pd.period_range("2025-01-01", periods=len(values), freq="D"), dtype=float)
+
+
+def test_find_anomalies_flags_spike_and_dip_on_a_trend():
+    rng = np.random.default_rng(0)
+    v = 100 + np.arange(60) * 2 + rng.normal(0, 5, 60)
+    v[30], v[45] = 400, 10
+    found = analytics.find_anomalies(_daily(v), "day")
+    assert [(a["x"], a["direction"]) for a in found] == [("2025-01-31", "high"), ("2025-02-15", "low")]
+    assert found[0]["expected"] == pytest.approx(160, rel=0.1)
+
+
+def test_find_anomalies_ignores_smooth_trend_flat_series_and_short_history():
+    assert analytics.find_anomalies(_daily(np.arange(60) ** 2 + 50.0), "day") == []
+    assert analytics.find_anomalies(_daily([100.0] * 59 + [101.0]), "day") == []
+    assert analytics.find_anomalies(_daily([1, 1, 1, 50, 1, 1, 1]), "day") == []
+
+
+def test_aggregate_marks_anomalies_only_without_breakdown():
+    days = pd.date_range("2025-01-01", periods=40, freq="D")
+    df = pd.DataFrame({"d": days, "sales": [100.0] * 20 + [900.0] + [100.0] * 19, "g": ["a", "b"] * 20})
+    df.loc[::3, "sales"] += 7  # a little noise
+    out = analytics.aggregate(df, ["d"], "d", "sales", "sum", grain="day", chart_type="line")
+    assert [a["x"] for a in out["anomalies"]] == ["2025-01-21"]
+    assert analytics.aggregate(df, ["d"], "d", "sales", "sum", breakdown="g", grain="day")["anomalies"] == []

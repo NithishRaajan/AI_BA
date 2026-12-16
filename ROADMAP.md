@@ -33,7 +33,7 @@ You can reorder, add or delete items at any time; the daily task always takes th
 
 - [x] **8. Global filters.** Date range and category filters in the top bar that apply to Overview, Explore, Why it changed and Forecast (sent to the API as a `filters` object). _(done 2026-12-13)_
 - [x] **9. Custom metrics.** Define metrics like `margin = profit / sales` or `revenue = units * unit_price` once; they appear in Explore, Forecast and the chat schema. _(done 2026-12-15)_
-- [ ] **10. Anomaly detection over time.** Flag unusual days/weeks (robust z-score on the main metric) as insight cards and mark them on time-series charts.
+- [x] **10. Anomaly detection over time.** Flag unusual days/weeks (robust z-score on the main metric) as insight cards and mark them on time-series charts. _(done 2026-12-16)_
 - [ ] **11. Forecast by segment.** Forecast each value of a chosen category (e.g. per region) with small-multiple charts.
 - [ ] **12. Correlation view.** Correlation matrix of numeric columns on the Data page, with the strongest pairs listed in plain words.
 - [ ] **13. Change chart type on chat answers.** Bar / line / table toggle under each Ask AI chart, and "Open in Explore" with the same settings.

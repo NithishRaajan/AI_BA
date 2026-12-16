@@ -37,10 +37,23 @@ export interface Anomaly {
 }
 
 export interface InsightCard {
-  kind: "change" | "driver" | "forecast" | "segment" | "quality";
+  kind: "change" | "driver" | "forecast" | "segment" | "quality" | "anomaly";
   tone: Tone;
   title: string;
   body: string;
+  /** For "anomaly" cards: the unusual period and its grain. */
+  x?: string;
+  grain?: Grain;
+}
+
+/** A period whose value is far from the periods around it (robust z-score). */
+export interface UnusualPoint {
+  x: string;
+  value: number;
+  /** Median of the 3 periods on either side. */
+  expected: number;
+  z: number;
+  direction: "high" | "low";
 }
 
 export interface Profile {
@@ -141,6 +154,8 @@ export interface AggregateResult {
   data: Record<string, string | number | null>[];
   truncated: { shown: number; total: number } | null;
   partial_last?: string | null;
+  /** Unusual periods (time charts without a breakdown only). */
+  anomalies?: UnusualPoint[];
 }
 
 export interface DashboardChart extends AggregateResult {
@@ -160,6 +175,7 @@ export interface ForecastResult {
   forecast: { x: string; value: number; lower: number; upper: number }[];
   backtest: { holdout: number; mape: number | null; baseline_mape: number | null } | null;
   partial_period_dropped: string | null;
+  anomalies?: UnusualPoint[];
   summary: { next_total: number; previous_total: number; change_pct: number | null; aggregate_over_horizon: boolean; compare_label: string };
 }
 

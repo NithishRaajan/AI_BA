@@ -136,6 +136,7 @@ export default function ExplorePage() {
             stacked={!!result.breakdown && (type === "bar" || type === "area") && (agg === "sum" || agg === "count")}
             xLabel={pretty(result.x)}
             height={380}
+            unusual={result.anomalies}
           />
         </ChartCard>
       )}

@@ -153,6 +153,29 @@ j = r.json(); check("forecast weekly", r.status_code == 200 and len(j["forecast"
 r = client.post(f"/api/datasets/{did}/forecast", json={"date_column": "region", "metric": "sales"})
 check("forecast non-date -> 400", r.status_code == 400)
 
+# anomaly detection: one week with a big promotion spike, one quiet day
+spike = pd.DataFrame({"Day": pd.date_range("2025-01-01", "2025-06-30", freq="D")})
+spike["Amount"] = np.random.default_rng(3).normal(1000, 60, len(spike)).round(2)
+spike.loc[spike["Day"].between("2025-03-10", "2025-03-16"), "Amount"] *= 3
+spike["Shop"] = np.where(spike.index % 2, "A", "B")
+buf = io.BytesIO(); spike.to_csv(buf, index=False); buf.seek(0)
+r = client.post("/api/datasets", files={"file": ("promo.csv", buf, "text/csv")})
+sid = r.json()["id"]; cards = r.json()["profile"]["insights"]
+card = next((c for c in cards if c["kind"] == "anomaly"), {})
+check("anomaly insight card", card.get("title") == "Unusual week: 2025-03-10" and card.get("tone") == "warning" and "above the usual" in card.get("body", ""), card)
+check("no anomaly card on smooth data", not any(c["kind"] == "anomaly" for c in ds["profile"]["insights"]), [c["title"] for c in ds["profile"]["insights"]])
+r = client.post(f"/api/datasets/{sid}/aggregate", json={"x": "day", "y": "amount", "agg": "sum", "chart_type": "line", "grain": "week"})
+j = r.json(); check("aggregate marks anomalies", r.status_code == 200 and [a["x"] for a in j["anomalies"]] == ["2025-03-10"]
+                    and j["anomalies"][0]["direction"] == "high" and j["anomalies"][0]["value"] > 2 * j["anomalies"][0]["expected"], j.get("anomalies"))
+r = client.post(f"/api/datasets/{sid}/aggregate", json={"x": "day", "y": "amount", "agg": "sum", "chart_type": "line", "grain": "week",
+                                                     "filters": {"date_column": "day", "start": "2025-04-01"}})
+check("anomalies follow filters", r.status_code == 200 and r.json()["anomalies"] == [], r.json().get("anomalies"))
+r = client.post(f"/api/datasets/{sid}/aggregate", json={"x": "day", "y": "amount", "agg": "sum", "breakdown": "shop", "grain": "week"})
+check("no anomaly marks with breakdown", r.status_code == 200 and r.json()["anomalies"] == [])
+r = client.post(f"/api/datasets/{sid}/forecast", json={"date_column": "day", "metric": "amount", "grain": "week"})
+check("forecast history marks anomalies", r.status_code == 200 and [a["x"] for a in r.json()["anomalies"]] == ["2025-03-10"], r.json().get("anomalies"))
+client.delete(f"/api/datasets/{sid}")
+
 # drivers: should find the West drop in Dec 2025
 r = client.post(f"/api/datasets/{did}/drivers", json={"date_column": "order_date", "metric": "sales", "grain": "month"})
 j = r.json()

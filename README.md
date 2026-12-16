@@ -9,6 +9,7 @@ Upload a CSV or Excel file and Asyst will:
 - **Answer questions in plain English.** A planner turns your question into one read-only SQL query, runs it in a locked-down DuckDB sandbox, fixes its own SQL once if it fails, and answers only from the real result. You can open the SQL under every answer. Follow-up questions remember the conversation, and when a question is too vague to answer (say, one unclear word) it asks what you meant and suggests three questions to pick from.
 - **Explain why numbers moved.** Compares the latest full period with the one before and ranks the segments (region, product, …) that pushed the total up or pulled it down.
 - **Filter everything at once.** A filter bar above Overview, Explore, Why it changed and Forecast narrows all of them to a date range and chosen category values (say, `region` = West from 2025-08-01), shows how many rows are left, and stays set as you move between those pages.
+- **Spot unusual days and weeks.** Each period of the main metric is compared with the periods around it (robust z-score on the gap, so trends and slow seasons aren't flagged, and only gaps of 15% or more count). The most unusual one becomes an insight card on the Overview, and time charts in Overview, Explore and Forecast ring unusual periods, with how far off they were in the tooltip. Unfinished first and last periods are ignored, and the marks follow your filters.
 - **Forecast.** Tries several exponential-smoothing models plus a seasonal baseline, picks the one that best predicted your recent history, and shows an 80% likely range and its measured accuracy.
 - **Build dashboards.** An AI-picked dashboard (validated against your columns, with rule-based fallback) and a chart builder where all grouping runs on the server.
 - **Model.** One-click AutoML (linear, random forest, gradient boosting) with permutation importance and a what-if simulator, plus a regression view of which inputs significantly drive a metric.
@@ -20,7 +21,7 @@ Upload a CSV or Excel file and Asyst will:
 | `frontend/` | Next.js 16 + React 19 + TypeScript + Tailwind 4 + Recharts. Light and dark themes. |
 | `backend/main.py` | FastAPI app: datasets, profiling, charts, dashboard, forecast and change-analysis endpoints |
 | `backend/chatbot.py` | Ask-AI chat: planner, SQL sandbox, self-correction, narration |
-| `backend/analytics.py` | Aggregation, forecasting (ETS), driver analysis and automatic insight cards |
+| `backend/analytics.py` | Aggregation, anomaly detection, forecasting (ETS), driver analysis and automatic insight cards |
 | `backend/studio.py` | Regression and AutoML |
 | `backend/store.py` | Per-upload dataset store (Parquet + JSON in `backend/data/`) |
 | `backend/profiling.py` | File reading, cleaning and column profiling |
@@ -113,10 +114,10 @@ npx eslint .
 | `GET` | `/api/datasets/{id}/rows` | Paged, sortable rows |
 | `GET` | `/api/datasets/{id}/filters` | Values the filter bar can offer: date ranges and category values with counts |
 | `POST` | `/api/datasets/{id}/filters/count` | Rows left after a `filters` object (`date_column`, `start`, `end`, `categories`) |
-| `POST` | `/api/datasets/{id}/aggregate` | Chart-ready aggregation (optional `filters`) |
+| `POST` | `/api/datasets/{id}/aggregate` | Chart-ready aggregation (optional `filters`); time charts without a breakdown include `anomalies` |
 | `GET` | `/api/datasets/{id}/dashboard` | AI-picked dashboard with data (optional `filters` query parameter as JSON) |
 | `POST` | `/api/datasets/{id}/chat` | Ask AI (send `history` for follow-ups) |
-| `POST` | `/api/datasets/{id}/forecast` | Time-series forecast (optional `filters`) |
+| `POST` | `/api/datasets/{id}/forecast` | Time-series forecast (optional `filters`), with unusual history periods in `anomalies` |
 | `POST` | `/api/datasets/{id}/drivers` | Why a metric changed (optional `filters`) |
 | `POST` | `/api/datasets/{id}/regression` | What drives a metric |
 | `POST` | `/api/datasets/{id}/ml/train`, `/ml/predict` | AutoML and what-if predictions |

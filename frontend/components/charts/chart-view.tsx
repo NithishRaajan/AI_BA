@@ -1,11 +1,11 @@
 "use client";
 
 import {
-  Area, AreaChart, Bar, BarChart, CartesianGrid, Line, LineChart, ResponsiveContainer, Scatter, ScatterChart,
+  Area, AreaChart, Bar, BarChart, CartesianGrid, Line, LineChart, ReferenceDot, ResponsiveContainer, Scatter, ScatterChart,
   Tooltip, XAxis, YAxis, ZAxis,
 } from "recharts";
 
-import type { ChartType, Series } from "@/lib/api";
+import type { ChartType, Series, UnusualPoint } from "@/lib/api";
 import { formatNumber, pretty } from "@/lib/format";
 
 type Row = Record<string, string | number | null>;
@@ -16,18 +16,47 @@ export function seriesColor(index: number, name?: string) {
   return `var(--series-${(index % 8) + 1})`;
 }
 
+/** Ring drawn on unusual periods: hollow so the line or bar underneath stays visible. */
+export const UNUSUAL_MARK = { r: 5, fill: "var(--chart-surface)", stroke: "var(--status-critical)", strokeWidth: 2 } as const;
+
+/** "Unusual: 195% above the usual ~7.0K" */
+export function unusualText(a: UnusualPoint) {
+  const pct = a.expected ? Math.abs((a.value - a.expected) / a.expected) * 100 : null;
+  return `Unusual: ${pct !== null ? `${Math.round(pct)}% ` : ""}${a.direction === "high" ? "above" : "below"} the usual ~${formatNumber(a.expected)}`;
+}
+
+export function UnusualLegendItem() {
+  return (
+    <li className="flex items-center gap-1.5">
+      <span className="size-2.5 rounded-full border-2 border-[var(--status-critical)]" aria-hidden />
+      Unusual period
+    </li>
+  );
+}
+
+export function UnusualNote({ point }: { point?: UnusualPoint }) {
+  if (!point) return null;
+  return (
+    <p className="mt-1.5 flex items-center gap-1.5 border-t pt-1.5 text-foreground">
+      <span className="size-2 shrink-0 rounded-full border-2 border-[var(--status-critical)]" aria-hidden />
+      {unusualText(point)}
+    </p>
+  );
+}
+
 const AXIS = { stroke: "var(--chart-axis)", tick: { fill: "var(--chart-label)", fontSize: 12 }, tickLine: false };
 
-export function Legend({ series }: { series: Series[] }) {
-  if (series.length < 2) return null;
+export function Legend({ series, unusual = false }: { series: Series[]; unusual?: boolean }) {
+  if (series.length < 2 && !unusual) return null;
   return (
     <ul className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground" aria-label="Legend">
-      {series.map((s, i) => (
+      {series.length > 1 && series.map((s, i) => (
         <li key={s.key} className="flex items-center gap-1.5">
           <span className="size-2.5 rounded-sm" style={{ background: seriesColor(i, s.name) }} aria-hidden />
           {s.name}
         </li>
       ))}
+      {unusual && <UnusualLegendItem />}
     </ul>
   );
 }
@@ -40,12 +69,13 @@ interface TooltipEntry {
   payload?: Row;
 }
 
-function ChartTooltip({ active, payload, label, series, xLabel }: {
+function ChartTooltip({ active, payload, label, series, xLabel, unusual }: {
   active?: boolean;
   payload?: TooltipEntry[];
   label?: string | number;
   series: Series[];
   xLabel?: string;
+  unusual?: UnusualPoint[];
 }) {
   if (!active || !payload?.length) return null;
   const nameOf = (key: string | number | undefined) => series.find((s) => s.key === key)?.name ?? String(key ?? "");
@@ -70,6 +100,7 @@ function ChartTooltip({ active, payload, label, series, xLabel }: {
           </li>
         ))}
       </ul>
+      <UnusualNote point={unusual?.find((a) => a.x === label)} />
     </div>
   );
 }
@@ -83,6 +114,7 @@ export function ChartView({
   height = 280,
   stacked = false,
   xLabel,
+  unusual = [],
 }: {
   type: ChartType;
   data: Row[];
@@ -92,11 +124,16 @@ export function ChartView({
   height?: number;
   stacked?: boolean;
   xLabel?: string;
+  /** Unusual periods to ring on a single-series time chart. */
+  unusual?: UnusualPoint[];
 }) {
   if (!data.length) {
     return <p className="py-12 text-center text-sm text-muted-foreground">No data for this selection.</p>;
   }
-  const tooltip = <Tooltip cursor={{ fill: "var(--muted)", stroke: "var(--chart-axis)" }} content={<ChartTooltip series={series} xLabel={xLabel} />} />;
+  // Only a single time series can be marked: with several series the ring would be ambiguous
+  const marks = xKind === "time" && series.length === 1 && !stacked ? unusual : [];
+  const dots = marks.map((a) => <ReferenceDot key={a.x} x={a.x} y={a.value} {...UNUSUAL_MARK} />);
+  const tooltip = <Tooltip cursor={{ fill: "var(--muted)", stroke: "var(--chart-axis)" }} content={<ChartTooltip series={series} xLabel={xLabel} unusual={marks} />} />;
   const grid = <CartesianGrid stroke="var(--chart-grid)" vertical={false} />;
   const yAxis = <YAxis {...AXIS} axisLine={false} width={52} tickFormatter={(v) => formatNumber(Number(v))} />;
 
@@ -134,7 +171,7 @@ export function ChartView({
     const Chart = type === "line" ? LineChart : AreaChart;
     return (
       <div className="flex flex-col gap-3">
-        <Legend series={series} />
+        <Legend series={series} unusual={marks.length > 0} />
         <ResponsiveContainer width="100%" height={height}>
           <Chart data={data} margin={{ top: 8, right: 12, bottom: 4, left: 0 }}>
             {grid}
@@ -152,6 +189,7 @@ export function ChartView({
                   activeDot={{ r: 4, strokeWidth: 2, stroke: "var(--chart-surface)" }} connectNulls isAnimationActive={false} />
               )
             )}
+            {dots}
           </Chart>
         </ResponsiveContainer>
       </div>
@@ -165,7 +203,7 @@ export function ChartView({
   const lastIndex = series.length - 1;
   return (
     <div className="flex flex-col gap-3">
-      <Legend series={series} />
+      <Legend series={series} unusual={marks.length > 0} />
       <ResponsiveContainer width="100%" height={barHeight}>
         <BarChart data={data} layout={horizontal ? "vertical" : "horizontal"} margin={{ top: 8, right: 12, bottom: 4, left: 0 }} barCategoryGap="20%" barGap={2}>
           <CartesianGrid stroke="var(--chart-grid)" vertical={horizontal} horizontal={!horizontal} />
@@ -192,6 +230,7 @@ export function ChartView({
                 isAnimationActive={false} />
             );
           })}
+          {dots}
         </BarChart>
       </ResponsiveContainer>
     </div>

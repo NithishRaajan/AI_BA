@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import {
-  AlertTriangle, ArrowRight, Lightbulb, MessageSquareText, Sparkles, TrendingDown, TrendingUp, Users,
+  Activity, AlertTriangle, ArrowRight, Lightbulb, MessageSquareText, Sparkles, TrendingDown, TrendingUp, Users,
 } from "lucide-react";
 
 import { useDataset, useFilters } from "@/components/app/dataset-context";
@@ -26,6 +26,7 @@ const INSIGHT_ICON: Record<InsightCard["kind"], React.ComponentType<{ className?
   forecast: Sparkles,
   segment: Lightbulb,
   quality: AlertTriangle,
+  anomaly: Activity,
 };
 
 function InsightTile({ card }: { card: InsightCard }) {
@@ -167,7 +168,7 @@ export default function OverviewPage() {
             {charts.map((c, i) => (
               <ChartCard key={i} title={c.title} subtitle={chartSubtitle(c)} table={aggregateTable(c)}>
                 <ChartView type={c.chart_type} data={c.data} series={c.series} xKind={c.x_kind}
-                  stacked={!!c.breakdown && c.chart_type === "bar" && (c.agg === "sum" || c.agg === "count")} xLabel={pretty(c.x)} height={260} />
+                  stacked={!!c.breakdown && c.chart_type === "bar" && (c.agg === "sum" || c.agg === "count")} xLabel={pretty(c.x)} height={260} unusual={c.anomalies} />
               </ChartCard>
             ))}
           </div>

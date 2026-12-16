@@ -73,6 +73,56 @@ def time_series(df: pd.DataFrame, date_col: str, y: str | None, agg: str, grain:
     return values.reindex(full, fill_value=fill)
 
 
+# ---------------------------------------------------------------- anomaly detection
+ANOMALY_Z = 4.5       # robust z-score cut-off; stricter than the usual 3.5 so random noise rarely makes a card
+ANOMALY_MIN_POINTS = 8
+ANOMALY_MAX = 5
+ANOMALY_MIN_CHANGE = 0.15
+
+
+def full_periods_only(values: pd.Series, grain: str, first_date) -> pd.Series:
+    """Drop a first period the data only partly covers (e.g. a week starting before the first date),
+    which would otherwise always look unusually low. Unfinished last periods are dropped by the callers."""
+    if grain != "day" and len(values) and first_date is not None and pd.notna(first_date) \
+            and first_date.normalize() > values.index[0].start_time.normalize():
+        return values.iloc[1:]
+    return values
+
+
+def find_anomalies(values: pd.Series, grain: str, max_points: int = ANOMALY_MAX) -> list:
+    """Unusual periods in a metric-per-period series (index = Periods).
+
+    Each value is compared with the median of the 3 periods on either side (so a steady trend or a
+    slow seasonal swing isn't flagged), and the gaps are scored with a robust z-score
+    (0.6745 * (gap - median gap) / MAD). Returns the most extreme points first:
+    [{x, value, expected, z, direction}]."""
+    s = values.astype(float).dropna()
+    if len(s) < ANOMALY_MIN_POINTS:
+        return []
+    # Median of the 3 periods on each side, leaving the point itself out so a spike can't pull its own baseline
+    neighbours = pd.concat([s.shift(i) for i in (-3, -2, -1, 1, 2, 3)], axis=1)
+    expected = neighbours.median(axis=1, skipna=True)
+    gap = s - expected
+    center = gap.median()
+    mad = (gap - center).abs().median()
+    scale = mad / 0.6745 if mad > 0 else (gap - center).abs().mean() * 1.2533
+    if not scale or not np.isfinite(scale):
+        return []
+    z = (gap - center) / scale
+    # Statistically odd is not enough: the value must also be at least 15% away from what was expected
+    # (a 5% blip in a very smooth series is not worth a card)
+    floor = np.maximum(ANOMALY_MIN_CHANGE * expected.abs(), 0.05 * float(s.abs().median() or s.abs().mean() or 0))
+    flagged = z[(z.abs() >= ANOMALY_Z) & (gap.abs() > floor)]
+    flagged = flagged.reindex(flagged.abs().sort_values(ascending=False).index)[:max_points]
+    return [{
+        "x": period_label(p, grain),
+        "value": float(s[p]),
+        "expected": float(expected[p]),
+        "z": round(float(zv), 1),
+        "direction": "high" if zv > 0 else "low",
+    } for p, zv in flagged.items()]
+
+
 # ---------------------------------------------------------------- global filters
 MAX_FILTER_VALUES = 100
 
@@ -250,8 +300,14 @@ def aggregate(df, date_columns, x, y=None, agg="sum", breakdown=None, grain=None
         if end.normalize() < last_period.end_time.normalize():
             partial = period_label(last_period, grain)
 
+    # Unusual periods on a single time series (an unfinished last period would always look low)
+    anomalies = []
+    if x_kind == "time" and not breakdown:
+        single = table["__single__"]
+        anomalies = find_anomalies(full_periods_only(single.iloc[:-1] if partial else single, grain, work[x].min()), grain)
+
     return {"x": x, "y": y, "agg": agg, "grain": grain, "x_kind": x_kind, "breakdown": breakdown,
-            "series": series, "data": data, "truncated": truncated, "partial_last": partial}
+            "series": series, "data": data, "truncated": truncated, "partial_last": partial, "anomalies": anomalies}
 
 
 # ---------------------------------------------------------------- forecasting
@@ -369,6 +425,7 @@ def forecast(df, date_columns, date_col, metric, agg="sum", horizon=None, grain=
         partial = period_label(ts.index[-1], grain)
         ts = ts.iloc[:-1]
 
+    anomalies = find_anomalies(full_periods_only(ts, grain, df[date_col].min()), grain)
     ts = ts.interpolate(limit_direction="both")
     if len(ts) < 6:
         raise HTTPException(status_code=400, detail=f"Need at least 6 {grain}s of history to forecast; found {len(ts)}. Try a smaller grain.")
@@ -406,6 +463,7 @@ def forecast(df, date_columns, date_col, metric, agg="sum", horizon=None, grain=
                      for p, m, lo, hi in zip(future, mean, lower, upper)],
         "backtest": backtest,
         "partial_period_dropped": partial,
+        "anomalies": anomalies,
         "summary": {
             "next_total": next_total,
             "previous_total": prev_total,
@@ -495,6 +553,41 @@ def _fmt(v: float) -> str:
     return f"{v:,.0f}" if a >= 100 else f"{v:,.2f}"
 
 
+def anomaly_grain(dates: pd.Series) -> str:
+    """Days or weeks where there are enough of them; months only for long histories."""
+    d = dates.dropna()
+    span = (d.max() - d.min()).days if not d.empty else 0
+    return "day" if span <= 90 else "week" if span <= 365 * 3 else "month"
+
+
+def anomaly_card(df, date_col: str, metric: str) -> dict | None:
+    """Insight card for the most unusual day/week/month of the main metric (None when nothing stands out)."""
+    if date_col not in df.columns or not df[date_col].notna().any():
+        return None
+    grain = anomaly_grain(df[date_col])
+    try:
+        ts = time_series(df, date_col, metric, "sum", grain)
+    except HTTPException:
+        return None
+    if grain != "day" and len(ts) and df[date_col].max().normalize() < ts.index[-1].end_time.normalize():
+        ts = ts.iloc[:-1]  # unfinished last period
+    found = find_anomalies(full_periods_only(ts, grain, df[date_col].min()), grain)
+    if not found:
+        return None
+    a = found[0]
+    label = series_label(metric, "sum")
+    diff = (a["value"] - a["expected"]) / abs(a["expected"]) * 100 if a["expected"] else None
+    how = f"{abs(diff):.0f}% {'above' if diff > 0 else 'below'}" if diff is not None else ("above" if a["direction"] == "high" else "below")
+    more = len(found) - 1
+    return {
+        "kind": "anomaly", "tone": "warning",
+        "title": f"Unusual {grain}: {a['x']}",
+        "body": f"{label} was {_fmt(a['value'])}, {how} the usual ~{_fmt(a['expected'])} around then."
+                + (f" {more} other unusual {grain}{'s stand' if more > 1 else ' stands'} out too (pick the {grain} grain in Explore to see them)." if more else ""),
+        "x": a["x"], "grain": grain,
+    }
+
+
 def auto_insights(df, profile) -> list:
     """Statistical facts worth showing on the overview (no LLM involved)."""
     roles = profile.get("roles", {})
@@ -529,6 +622,9 @@ def auto_insights(df, profile) -> list:
             })
         except HTTPException:
             pass
+        card = anomaly_card(df, dates[0], metric)
+        if card:
+            cards.append(card)
     if metric and dims:
         dim = dims[0]
         sums = df.groupby(dim)[metric].sum().sort_values(ascending=False)
