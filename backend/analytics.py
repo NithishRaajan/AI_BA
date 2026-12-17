@@ -61,14 +61,19 @@ def _agg_values(frame: pd.DataFrame, keys, y: str | None, agg: str) -> pd.Series
     return grouped[y].agg(agg).astype(float)
 
 
-def time_series(df: pd.DataFrame, date_col: str, y: str | None, agg: str, grain: str) -> pd.Series:
-    """Metric per period with the full period range filled in."""
+def time_series(df: pd.DataFrame, date_col: str, y: str | None, agg: str, grain: str, span=None) -> pd.Series:
+    """Metric per period with the full period range filled in. `span` = (first, last) dates widens the range,
+    so a segment that started late or stopped early still lines up with the whole dataset."""
     frame = df[df[date_col].notna()]
     if frame.empty:
         raise HTTPException(status_code=400, detail=f"'{date_col}' has no valid dates.")
     periods = frame[date_col].dt.to_period(GRAINS[grain])
     values = _agg_values(frame.assign(_p=periods), "_p", y, agg)
-    full = pd.period_range(values.index.min(), values.index.max(), freq=GRAINS[grain])
+    lo, hi = values.index.min(), values.index.max()
+    if span is not None:
+        lo = min(lo, pd.Timestamp(span[0]).to_period(GRAINS[grain]))
+        hi = max(hi, pd.Timestamp(span[1]).to_period(GRAINS[grain]))
+    full = pd.period_range(lo, hi, freq=GRAINS[grain])
     fill = 0.0 if agg in ("sum", "count") else np.nan
     return values.reindex(full, fill_value=fill)
 
@@ -409,14 +414,14 @@ def _select_and_forecast(values: np.ndarray, season, horizon: int):
     return mean, mean - 1.28 * spread, mean + 1.28 * spread, "Recent average (no model fitted)", None
 
 
-def forecast(df, date_columns, date_col, metric, agg="sum", horizon=None, grain=None, last_date=None):
+def forecast(df, date_columns, date_col, metric, agg="sum", horizon=None, grain=None, last_date=None, span=None):
     if date_col not in date_columns:
         raise HTTPException(status_code=400, detail=f"'{date_col}' is not a date column.")
     _require(df, metric)
     if agg != "count" and (not metric or not is_numeric(df[metric])):
         raise HTTPException(status_code=400, detail=f"'{metric}' must be numeric to forecast.")
     grain = grain if grain in GRAINS else auto_grain(df[date_col])
-    ts = time_series(df, date_col, metric, agg, grain)
+    ts = time_series(df, date_col, metric, agg, grain, span)
 
     # Drop a trailing partial period (e.g. a month with only 5 days of data so far)
     partial = None
@@ -425,7 +430,7 @@ def forecast(df, date_columns, date_col, metric, agg="sum", horizon=None, grain=
         partial = period_label(ts.index[-1], grain)
         ts = ts.iloc[:-1]
 
-    anomalies = find_anomalies(full_periods_only(ts, grain, df[date_col].min()), grain)
+    anomalies = find_anomalies(full_periods_only(ts, grain, span[0] if span is not None else df[date_col].min()), grain)
     ts = ts.interpolate(limit_direction="both")
     if len(ts) < 6:
         raise HTTPException(status_code=400, detail=f"Need at least 6 {grain}s of history to forecast; found {len(ts)}. Try a smaller grain.")
@@ -472,6 +477,54 @@ def forecast(df, date_columns, date_col, metric, agg="sum", horizon=None, grain=
             "compare_label": compare_label,
         },
     }
+
+
+SEGMENT_MAX = 12
+
+
+def forecast_segments(df, date_columns, date_col, metric, segment_by, agg="sum", horizon=None, grain=None,
+                      last_date=None, limit=6):
+    """Forecast each of the largest values of a category (e.g. per region) on a shared period grid,
+    so the small multiples line up. Segments with too little history are listed in `skipped`."""
+    if date_col not in date_columns:
+        raise HTTPException(status_code=400, detail=f"'{date_col}' is not a date column.")
+    _require(df, metric, segment_by)
+    if segment_by in date_columns or (is_numeric(df[segment_by]) and df[segment_by].nunique() > 50):
+        raise HTTPException(status_code=400, detail=f"'{segment_by}' is not a category to split by.")
+    if agg != "count" and (not metric or not is_numeric(df[metric])):
+        raise HTTPException(status_code=400, detail=f"'{metric}' must be numeric to forecast.")
+    dated = df[df[date_col].notna()]
+    if dated.empty:
+        raise HTTPException(status_code=400, detail=f"'{date_col}' has no valid dates.")
+    grain = grain if grain in GRAINS else auto_grain(dated[date_col])
+    horizon = int(horizon) if horizon else {"day": 14, "week": 8, "month": 6, "quarter": 4, "year": 3}[grain]
+    horizon = max(1, min(horizon, 60))
+    last_date = last_date if last_date is not None else dated[date_col].max()
+    span = (dated[date_col].min(), last_date)
+    limit = max(1, min(int(limit or 6), SEGMENT_MAX))
+
+    # Largest segments first: by total metric when summing, else by number of rows
+    labels = value_labels(dated[segment_by])
+    if agg == "sum":
+        size = dated[metric].groupby(labels).sum()
+    else:
+        size = labels.value_counts().astype(float)
+    size = size.sort_values(ascending=False)
+    total = float(size.abs().sum())
+
+    segments, skipped = [], []
+    for value in size.index[:limit]:
+        part = dated[labels == value]
+        try:
+            result = forecast(part, date_columns, date_col, metric, agg, horizon, grain, last_date=last_date, span=span)
+        except HTTPException as e:
+            skipped.append({"value": str(value), "reason": str(e.detail)})
+            continue
+        segments.append({"value": str(value), "share": abs(float(size[value])) / total if total else None, **result})
+    return {"date_column": date_col, "metric": metric, "agg": agg, "grain": grain, "horizon": horizon,
+            "segment_by": segment_by, "series_label": series_label(metric, agg),
+            "segments": segments, "skipped": skipped,
+            "total_segments": int(len(size)), "other_segments": int(max(0, len(size) - limit))}
 
 
 # ---------------------------------------------------------------- drivers

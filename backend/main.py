@@ -416,6 +416,20 @@ def forecast(dataset_id: str, req: ForecastRequest):
                                         last_date=data_end(ds, req.filters, req.date_column)))
 
 
+class SegmentForecastRequest(ForecastRequest):
+    segment_by: str
+    limit: int = 6
+
+
+@app.post("/api/datasets/{dataset_id}/forecast/segments")
+def forecast_segments(dataset_id: str, req: SegmentForecastRequest):
+    """Forecast by segment: one forecast per value of a category, for small-multiple charts."""
+    ds = store.get(dataset_id)
+    return json_safe(analytics.forecast_segments(filtered(ds, req.filters), ds.date_columns, req.date_column, req.metric,
+                                                 req.segment_by, req.agg, req.horizon, req.grain,
+                                                 last_date=data_end(ds, req.filters, req.date_column), limit=req.limit))
+
+
 class DriversRequest(BaseModel):
     date_column: str
     metric: str | None = None

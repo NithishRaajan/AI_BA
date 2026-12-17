@@ -41,27 +41,36 @@ function ForecastTooltip({ active, payload, label, unusual }: { active?: boolean
   );
 }
 
-export function ForecastChart({ result, height = 320 }: { result: ForecastResult; height?: number }) {
+/** Legend for forecast charts; shown once above a grid of small multiples. */
+export function ForecastLegend({ unusual = false }: { unusual?: boolean }) {
+  return (
+    <ul className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground" aria-label="Legend">
+      <li className="flex items-center gap-1.5">
+        <span className="h-0.5 w-4 rounded bg-[var(--series-1)]" aria-hidden /> Actual
+      </li>
+      <li className="flex items-center gap-1.5">
+        <span className="w-4 border-t-2 border-dashed border-[var(--series-1)]" aria-hidden /> Forecast
+      </li>
+      <li className="flex items-center gap-1.5">
+        <span className="h-2.5 w-4 rounded-sm bg-[var(--series-1)] opacity-20" aria-hidden /> 80% likely range
+      </li>
+      {unusual && <UnusualLegendItem />}
+    </ul>
+  );
+}
+
+/** `yMax` shares one scale across small multiples; `legend={false}` when the legend is shown elsewhere. */
+export function ForecastChart({ result, height = 320, yMax, legend = true }: { result: ForecastResult; height?: number; yMax?: number; legend?: boolean }) {
   const unusual = result.anomalies ?? [];
   return (
     <div className="flex flex-col gap-3">
-      <ul className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground" aria-label="Legend">
-        <li className="flex items-center gap-1.5">
-          <span className="h-0.5 w-4 rounded bg-[var(--series-1)]" aria-hidden /> Actual
-        </li>
-        <li className="flex items-center gap-1.5">
-          <span className="w-4 border-t-2 border-dashed border-[var(--series-1)]" aria-hidden /> Forecast
-        </li>
-        <li className="flex items-center gap-1.5">
-          <span className="h-2.5 w-4 rounded-sm bg-[var(--series-1)] opacity-20" aria-hidden /> 80% likely range
-        </li>
-        {unusual.length > 0 && <UnusualLegendItem />}
-      </ul>
+      {legend && <ForecastLegend unusual={unusual.length > 0} />}
       <ResponsiveContainer width="100%" height={height}>
         <ComposedChart data={result.rows} margin={{ top: 8, right: 12, bottom: 4, left: 0 }}>
           <CartesianGrid stroke="var(--chart-grid)" vertical={false} />
           <XAxis dataKey="x" stroke="var(--chart-axis)" tick={{ fill: "var(--chart-label)", fontSize: 12 }} tickLine={false} minTickGap={24} />
           <YAxis stroke="var(--chart-axis)" tick={{ fill: "var(--chart-label)", fontSize: 12 }} tickLine={false} axisLine={false} width={52}
+            domain={yMax !== undefined ? [(dataMin: number) => Math.min(0, dataMin), yMax] : undefined}
             tickFormatter={(v) => formatNumber(Number(v))} />
           <Tooltip content={<ForecastTooltip unusual={unusual} />} cursor={{ stroke: "var(--chart-axis)" }} />
           <Area dataKey="band" stroke="none" fill="var(--series-1)" fillOpacity={0.15} isAnimationActive={false} activeDot={false} />

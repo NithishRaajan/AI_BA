@@ -153,6 +153,38 @@ j = r.json(); check("forecast weekly", r.status_code == 200 and len(j["forecast"
 r = client.post(f"/api/datasets/{did}/forecast", json={"date_column": "region", "metric": "sales"})
 check("forecast non-date -> 400", r.status_code == 400)
 
+# forecast by segment
+r = client.post(f"/api/datasets/{did}/forecast/segments", json={"date_column": "order_date", "metric": "sales", "grain": "month",
+                                                               "horizon": 3, "segment_by": "region"})
+j = r.json(); segs = j.get("segments", [])
+check("segment forecast per region", r.status_code == 200 and [s["value"] for s in segs][:1] == ["North"] and len(segs) == 4
+      and all(len(s["forecast"]) == 3 and s["forecast"][0]["x"] == "2026-01" for s in segs)
+      and abs(sum(s["share"] for s in segs) - 1) < 1e-6 and j["other_segments"] == 0, [(s["value"], round(s["share"], 2)) for s in segs])
+r = client.post(f"/api/datasets/{did}/forecast/segments", json={"date_column": "order_date", "metric": "sales", "grain": "month",
+                                                               "segment_by": "category", "limit": 2,
+                                                               "filters": {"categories": {"region": ["West"]}}})
+j = r.json()
+check("segment forecast limit + filters", r.status_code == 200 and len(j["segments"]) == 2 and j["other_segments"] == 1
+      and j["total_segments"] == 3, {k: j.get(k) for k in ("total_segments", "other_segments", "skipped")})
+check("segment by date -> 400", client.post(f"/api/datasets/{did}/forecast/segments", json={
+    "date_column": "order_date", "metric": "sales", "segment_by": "order_date"}).status_code == 400)
+check("segment by unknown -> 400", client.post(f"/api/datasets/{did}/forecast/segments", json={
+    "date_column": "order_date", "metric": "sales", "segment_by": "nope"}).status_code == 400)
+# a shop that opened late and one that closed early still line up with the whole date range
+shops = pd.DataFrame({"Day": list(pd.date_range("2025-01-01", "2025-12-31", freq="D")) * 2})
+shops["Shop"] = ["Old"] * 365 + ["New"] * 365
+shops["Amount"] = 100.0
+shops = shops[~((shops["Shop"] == "Old") & (shops["Day"] > "2025-09-30")) & ~((shops["Shop"] == "New") & (shops["Day"] < "2025-04-01"))]
+buf = io.BytesIO(); shops.to_csv(buf, index=False); buf.seek(0)
+shid = client.post("/api/datasets", files={"file": ("shops.csv", buf, "text/csv")}).json()["id"]
+r = client.post(f"/api/datasets/{shid}/forecast/segments", json={"date_column": "day", "metric": "amount", "grain": "month", "segment_by": "shop"})
+segs = {s["value"]: s for s in r.json().get("segments", [])}
+check("segments share one period grid", r.status_code == 200 and set(segs) == {"Old", "New"}
+      and all(s["rows"][0]["x"] == "2025-01" and s["forecast"][0]["x"] == "2026-01" for s in segs.values())
+      and segs["Old"]["rows"][11]["actual"] == 0 and segs["New"]["rows"][0]["actual"] == 0,
+      {k: (s["rows"][0], s["forecast"][0]["x"]) for k, s in segs.items()})
+client.delete(f"/api/datasets/{shid}")
+
 # anomaly detection: one week with a big promotion spike, one quiet day
 spike = pd.DataFrame({"Day": pd.date_range("2025-01-01", "2025-06-30", freq="D")})
 spike["Amount"] = np.random.default_rng(3).normal(1000, 60, len(spike)).round(2)

@@ -179,6 +179,21 @@ export interface ForecastResult {
   summary: { next_total: number; previous_total: number; change_pct: number | null; aggregate_over_horizon: boolean; compare_label: string };
 }
 
+/** Forecast by segment: one forecast per value of a category, on a shared period grid. */
+export interface SegmentForecast {
+  date_column: string;
+  metric: string | null;
+  agg: string;
+  grain: Grain;
+  horizon: number;
+  segment_by: string;
+  series_label: string;
+  segments: (ForecastResult & { value: string; share: number | null })[];
+  skipped: { value: string; reason: string }[];
+  total_segments: number;
+  other_segments: number;
+}
+
 export interface DriverRow {
   value: string;
   current: number;
@@ -345,6 +360,8 @@ export const api = {
     ),
   forecast: (id: string, body: { date_column: string; metric: string | null; agg: "sum" | "mean" | "count"; grain?: Grain | null; horizon?: number | null; filters?: Filters | null }) =>
     request<ForecastResult>(`/api/datasets/${id}/forecast`, json(body)),
+  forecastSegments: (id: string, body: { date_column: string; metric: string | null; agg: "sum" | "mean" | "count"; segment_by: string; limit?: number; grain?: Grain | null; horizon?: number | null; filters?: Filters | null }) =>
+    request<SegmentForecast>(`/api/datasets/${id}/forecast/segments`, json(body)),
   drivers: (id: string, body: { date_column: string; metric: string | null; agg: "sum" | "count"; grain?: Grain | null; filters?: Filters | null }) =>
     request<DriversResult>(`/api/datasets/${id}/drivers`, json(body)),
   chat: (id: string, question: string, history: ChatTurn[]) => request<ChatResponse>(`/api/datasets/${id}/chat`, json({ question, history })),
