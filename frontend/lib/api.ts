@@ -109,6 +109,32 @@ export interface AppliedFix {
   affected_rows: number;
 }
 
+export interface CorrelationPair {
+  a: string;
+  b: string;
+  /** Pearson r, rounded to 2 decimals. */
+  r: number;
+  /** Rows where both values exist. */
+  n: number;
+  strength: "weak" | "moderate" | "strong" | "very strong";
+  direction: "positive" | "negative";
+  /** One column is a custom metric calculated from the other, so the link is expected. */
+  derived: boolean;
+  sentence: string;
+}
+
+export interface CorrelationResult {
+  columns: string[];
+  /** r for each pair of columns; null on the diagonal or with too few rows. */
+  matrix: (number | null)[][];
+  pairs: CorrelationPair[];
+  rows: number;
+  /** Number columns left out because every value is the same. */
+  skipped: string[];
+  truncated: { shown: number; total: number } | null;
+  message: string | null;
+}
+
 export interface CleaningFix extends AppliedFix {
   kind: "merge_categories" | "fill_missing" | "drop_missing" | "cap_outliers";
   column: string;
@@ -342,6 +368,7 @@ export const api = {
     }),
   fixes: (id: string) => request<{ fixes: CleaningFix[] }>(`/api/datasets/${id}/fixes`),
   applyFix: (id: string, fixId: string) => request<Dataset>(`/api/datasets/${id}/fixes`, json({ fix_id: fixId })),
+  correlations: (id: string) => request<CorrelationResult>(`/api/datasets/${id}/correlations`),
   addMetric: (id: string, name: string, formula: string) => request<Dataset>(`/api/datasets/${id}/metrics`, json({ name, formula })),
   deleteMetric: (id: string, name: string) =>
     request<Dataset>(`/api/datasets/${id}/metrics/${encodeURIComponent(name)}`, { method: "DELETE" }),

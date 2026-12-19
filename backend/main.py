@@ -230,6 +230,13 @@ def delete_metric(dataset_id: str, name: str):
     return dataset_payload(ds)
 
 
+@app.get("/api/datasets/{dataset_id}/correlations")
+def get_correlations(dataset_id: str):
+    """Correlation matrix of the number columns and the strongest pairs in plain words (Data page)."""
+    ds = store.get(dataset_id)
+    return json_safe(analytics.correlations(ds.df, ds.profile.get("roles", {}).get("metrics", []), ds.metrics))
+
+
 @app.get("/api/datasets/{dataset_id}/rows")
 def get_rows(dataset_id: str, offset: int = 0, limit: int = 100, sort: str | None = None, desc: bool = False):
     ds = store.get(dataset_id)

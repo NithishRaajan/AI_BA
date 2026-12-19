@@ -357,6 +357,9 @@ for i in range(30):
     lines.append(f"{region},{team},{amount}")
 r = client.post("/api/datasets", files={"file": ("messy.csv", io.BytesIO("\n".join(lines).encode()), "text/csv")})
 mid = r.json()["id"]
+r = client.get(f"/api/datasets/{mid}/correlations"); j = r.json()
+check("correlation needs 2 number columns", r.status_code == 200 and j["columns"] == ["amount"] and j["matrix"] == []
+      and j["pairs"] == [] and "only one" in j["message"], j)
 r = client.get(f"/api/datasets/{mid}/fixes"); fixes = {f["id"]: f for f in r.json().get("fixes", [])}
 check("fixes suggested", r.status_code == 200 and {"merge_categories:region", "fill_missing:amount", "drop_missing:amount",
       "cap_outliers:amount", "fill_missing:team"} <= set(fixes), list(fixes))
@@ -398,6 +401,20 @@ row = client.get(f"/api/datasets/{did}/rows", params={"limit": 1}).json()["rows"
 check("metric computed per row", abs(row["revenue"] - row["units"] * row["unit_price"]) < 1e-6, row)
 r = client.post(f"/api/datasets/{did}/metrics", json={"name": "margin", "formula": "(sales - revenue) / sales"})
 check("metric on a metric", r.status_code == 200 and any(c["name"] == "margin" for c in r.json()["profile"]["columns"]), r.text[:160])
+r = client.get(f"/api/datasets/{did}/correlations"); j = r.json()
+cols = j.get("columns", []); m = j.get("matrix", [])
+check("correlation matrix", r.status_code == 200 and {"units", "unit_price", "sales", "revenue", "margin"} <= set(cols)
+      and "order_id" not in cols and len(m) == len(cols) and all(len(row) == len(cols) for row in m)
+      and all(m[i][i] is None for i in range(len(cols))) and m[0][1] == m[1][0], cols)
+ix = {c: i for i, c in enumerate(cols)}
+r_us = m[ix["units"]][ix["sales"]] if {"units", "sales"} <= set(ix) else None
+check("units and sales move together", r_us is not None and 0.3 < r_us <= 1, r_us)
+pairs = j.get("pairs", [])
+check("strongest pairs in plain words", 0 < len(pairs) <= 5 and all(abs(p["r"]) >= 0.3 and p["n"] > 0 and "r = " in p["sentence"] for p in pairs)
+      and [p["derived"] for p in pairs] == sorted(p["derived"] for p in pairs), [(p["a"], p["b"], p["r"], p["derived"]) for p in pairs])
+derived = [p for p in pairs if p["derived"]]
+check("calculated metric links are marked", all("calculated from" in p["sentence"] for p in derived)
+      and any({p["a"], p["b"]} == {"revenue", "units"} or {p["a"], p["b"]} == {"revenue", "unit_price"} for p in derived), [p["sentence"] for p in derived])
 r = client.post(f"/api/datasets/{did}/aggregate", json={"x": "region", "y": "revenue", "agg": "sum"})
 check("metric in Explore", r.status_code == 200 and len(r.json()["data"]) == 4)
 r = client.post(f"/api/datasets/{did}/forecast", json={"date_column": "order_date", "metric": "revenue", "grain": "month"})

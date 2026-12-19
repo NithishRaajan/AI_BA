@@ -691,3 +691,77 @@ def auto_insights(df, profile) -> list:
     for a in profile.get("anomalies", [])[:1]:
         cards.append({"kind": "quality", "tone": "warning", "title": "Data quality", "body": a["message"]})
     return cards
+
+
+# ---------------------------------------------------------------- correlation view (Data page)
+CORR_MAX_COLUMNS = 12
+CORR_MIN_ROWS = 10
+
+
+def _strength(r: float) -> str:
+    a = abs(r)
+    return "very strong" if a >= 0.9 else "strong" if a >= 0.7 else "moderate" if a >= 0.5 else "weak" if a >= 0.3 else "no clear"
+
+
+def _derived_from(metrics: list) -> dict:
+    """Custom metric -> every column it is calculated from (also through other metrics)."""
+    direct = {m["name"]: set(m.get("columns", [])) for m in metrics}
+    out = {}
+    for name in direct:
+        seen, todo = set(), list(direct[name])
+        while todo:
+            c = todo.pop()
+            if c not in seen:
+                seen.add(c)
+                todo.extend(direct.get(c, ()))
+        out[name] = seen
+    return out
+
+
+def correlations(df: pd.DataFrame, numeric_columns: list, metrics: list | None = None, top: int = 5) -> dict:
+    """Pearson correlation of the number columns plus the strongest pairs in plain words."""
+    cols = [c for c in numeric_columns if c in df.columns and is_numeric(df[c])]
+    skipped = [c for c in cols if df[c].nunique(dropna=True) < 2]  # constant: no correlation defined
+    cols = [c for c in cols if c not in skipped]
+    shown = cols[:CORR_MAX_COLUMNS]
+    result = {"columns": shown, "matrix": [], "pairs": [], "rows": int(len(df)), "skipped": skipped,
+              "truncated": {"shown": len(shown), "total": len(cols)} if len(cols) > len(shown) else None, "message": None}
+    if len(shown) < 2:
+        result["message"] = ("A correlation needs at least two number columns that vary. "
+                             + ("This dataset has only one." if len(shown) == 1 else "This dataset has none."))
+        return result
+    data = df[shown].astype(float)
+    corr = data.corr(method="pearson", min_periods=CORR_MIN_ROWS)
+    present = data.notna().astype(int)
+    counts = present.T @ present  # rows where both values exist, per pair
+    result["matrix"] = [[None if i == j or pd.isna(corr.iat[i, j]) else round(float(corr.iat[i, j]), 3)
+                         for j in range(len(shown))] for i in range(len(shown))]
+    derived = _derived_from(metrics or [])
+    pairs = []
+    for i in range(len(shown)):
+        for j in range(i + 1, len(shown)):
+            r = corr.iat[i, j]
+            if pd.isna(r):
+                continue
+            r = round(float(r), 2)  # the label matches the number shown
+            if abs(r) < 0.3:
+                continue
+            a, b = shown[i], shown[j]
+            source = a if b in derived.get(a, ()) else b if a in derived.get(b, ()) else None
+            na, nb = a.replace("_", " "), b.replace("_", " ")
+            sentence = (f"{na.capitalize()} and {nb} have a {_strength(r)} {'positive' if r > 0 else 'negative'} link (r = {r:.2f}): "
+                        f"when {na} is higher, {nb} tends to be {'higher' if r > 0 else 'lower'} too."
+                        if r > 0 else
+                        f"{na.capitalize()} and {nb} have a {_strength(r)} negative link (r = {r:.2f}): "
+                        f"when {na} is higher, {nb} tends to be lower.")
+            if source:
+                other = (b if source == a else a).replace("_", " ")
+                sentence += f" Expected, since {source.replace('_', ' ')} is calculated from {other}."
+            pairs.append({"a": a, "b": b, "r": r, "n": int(counts.iat[i, j]), "strength": _strength(r),
+                          "direction": "positive" if r > 0 else "negative", "derived": bool(source), "sentence": sentence})
+    # Real findings first: links that only exist because one column is calculated from the other go last.
+    pairs.sort(key=lambda p: (p["derived"], -abs(p["r"])))
+    result["pairs"] = pairs[:top]
+    if not pairs:
+        result["message"] = "No pair of number columns moves together noticeably (every |r| is below 0.3)."
+    return result

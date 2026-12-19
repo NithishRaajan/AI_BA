@@ -3,17 +3,19 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Calculator, Check, ChevronLeft, ChevronRight, Download, GitBranch, Loader2, Pencil, Plus, Sparkles, Trash2, X } from "lucide-react";
+import { Calculator, Check, ChartScatter, ChevronLeft, ChevronRight, Download, GitBranch, Loader2, Pencil, Plus, Sparkles, Trash2, X } from "lucide-react";
 
 import { useDataset, useDatasetState } from "@/components/app/dataset-context";
 import { ErrorNote, PageHeader, Panel } from "@/components/app/states";
+import { ChartCard } from "@/components/charts/chart-card";
+import { CorrelationMatrix } from "@/components/charts/correlation-matrix";
 import { DataTable } from "@/components/data-table";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Segmented } from "@/components/ui/segmented";
 import { Select } from "@/components/ui/select";
-import { api, type CleaningFix, type ColumnProfile, type Dataset, type FileSource, type Role } from "@/lib/api";
+import { api, type CleaningFix, type ColumnProfile, type CorrelationResult, type Dataset, type FileSource, type Role } from "@/lib/api";
 import { downloadCsv, formatNumber, pretty } from "@/lib/format";
 
 const ROLE_LABEL: Record<Role, string> = { date: "Date", id: "Identifier", metric: "Number", dimension: "Category", text: "Text" };
@@ -224,6 +226,84 @@ function FixesPanel({ ds }: { ds: Dataset }) {
   );
 }
 
+function CorrelationPanel({ ds }: { ds: Dataset }) {
+  const [result, setResult] = useState<CorrelationResult | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .correlations(ds.id)
+      .then((r) => active && (setResult(r), setError(null)))
+      .catch((e: Error) => active && setError(e.message));
+    return () => {
+      active = false;
+    };
+  }, [ds.id, ds.profile]);
+
+  if (error) return <ErrorNote message={error} />;
+  if (!result) return null;
+  if (result.columns.length < 2)
+    return (
+      <Panel className="flex items-start gap-2 p-4">
+        <ChartScatter className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden />
+        <div>
+          <h2 className="text-sm font-medium">How number columns move together</h2>
+          <p className="text-xs text-muted-foreground">{result.message}</p>
+        </div>
+      </Panel>
+    );
+
+  const notes = [
+    result.truncated && `first ${result.truncated.shown} of ${result.truncated.total} number columns`,
+    result.skipped.length > 0 && `left out (same value in every row): ${result.skipped.map(pretty).join(", ")}`,
+  ].filter(Boolean);
+  const table = {
+    columns: [{ key: "column", label: "Column" }, ...result.columns.map((c) => ({ key: c, label: pretty(c) }))],
+    rows: result.columns.map((c, i) => ({ column: pretty(c), ...Object.fromEntries(result.columns.map((o, j) => [o, i === j ? 1 : result.matrix[i][j]])) })),
+  };
+
+  return (
+    <div className="grid gap-3 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+      <ChartCard
+        title="How number columns move together"
+        subtitle={["Correlation (Pearson r)", ...notes].join(" · ")}
+        table={table}
+      >
+        <CorrelationMatrix result={result} />
+      </ChartCard>
+      <Panel className="p-4">
+        <h2 className="text-sm font-medium">Strongest links</h2>
+        <p className="text-xs text-muted-foreground">
+          Moving together doesn&apos;t mean one causes the other. Use these as leads: plot the pair as a scatter chart in Explore to check.
+        </p>
+        {result.pairs.length > 0 ? (
+          <ul className="mt-3 flex flex-col divide-y">
+            {result.pairs.map((p) => (
+              <li key={`${p.a}-${p.b}`} className="flex items-start gap-3 py-2.5">
+                <span
+                  className={`mt-0.5 w-12 shrink-0 rounded px-1.5 py-0.5 text-center text-xs font-medium tabular ${p.direction === "positive" ? "text-up" : "text-down"} ring-1 ring-border`}
+                >
+                  {p.r > 0 ? "+" : ""}
+                  {p.r.toFixed(2)}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm">{p.sentence}</p>
+                  <p className="text-xs text-muted-foreground">
+                    Based on {p.n.toLocaleString()} rows{p.derived ? " · calculated metric" : ""}
+                  </p>
+                </div>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="mt-3 text-sm text-muted-foreground">{result.message}</p>
+        )}
+      </Panel>
+    </div>
+  );
+}
+
 const METRIC_EXAMPLES = ["profit / sales", "units * unit_price", "(sales - cost) / sales"];
 
 function MetricsPanel({ ds, onChange }: { ds: Dataset; onChange: (next: Dataset) => void }) {
@@ -381,6 +461,7 @@ export default function DataPage() {
               setSort(null);
             }}
           />
+          <CorrelationPanel ds={ds} />
           {columnError && <ErrorNote message={columnError} />}
           <div className="overflow-x-auto rounded-xl bg-card ring-1 ring-border">
             <table className="w-full text-sm">
