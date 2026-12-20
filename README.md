@@ -7,7 +7,7 @@ Upload a CSV or Excel file and Asyst will:
 - **Fix it with approval.** The Data page suggests cleaning fixes: merge spellings like `North` / `north` / `NORTH`, fill missing values (median for numbers, `Unknown` for categories), remove rows with a missing value, or cap unusual numbers. Nothing changes until you click Apply, and each fix creates a new version of the dataset (`orders.csv (v2)`), so the original always stays intact and you can go back to it.
 - **Define your own metrics.** On the Data page, define a metric once, like `margin = profit / sales` or `revenue = units * unit_price` (number columns, numbers, `+ - * /` and brackets only). It is calculated for every row, kept up to date when you apply a fix or rename a column, and shows up in Explore, Forecast and Ask AI like any other number. Ratios are averaged rather than summed.
 - **See what moves together.** The Data page shows a correlation heatmap of the number columns (blue: they rise together, red: one rises as the other falls) and lists the strongest pairs in plain words, e.g. "Units and sales have a strong positive link (r = 0.78)". Links that only exist because a custom metric is calculated from the other column are marked as expected and listed last.
-- **Answer questions in plain English.** A planner turns your question into one read-only SQL query, runs it in a locked-down DuckDB sandbox, fixes its own SQL once if it fails, and answers only from the real result. You can open the SQL under every answer. Follow-up questions remember the conversation, and when a question is too vague to answer (say, one unclear word) it asks what you meant and suggests three questions to pick from.
+- **Answer questions in plain English.** A planner turns your question into one read-only SQL query, runs it in a locked-down DuckDB sandbox, fixes its own SQL once if it fails, and answers only from the real result. You can open the SQL under every answer, switch its chart between bar, line and table, and open it in Explore with the same settings and filters when Explore can show the same numbers. Follow-up questions remember the conversation, and when a question is too vague to answer (say, one unclear word) it asks what you meant and suggests three questions to pick from.
 - **Explain why numbers moved.** Compares the latest full period with the one before and ranks the segments (region, product, …) that pushed the total up or pulled it down.
 - **Filter everything at once.** A filter bar above Overview, Explore, Why it changed and Forecast narrows all of them to a date range and chosen category values (say, `region` = West from 2025-08-01), shows how many rows are left, and stays set as you move between those pages.
 - **Spot unusual days and weeks.** Each period of the main metric is compared with the periods around it (robust z-score on the gap, so trends and slow seasons aren't flagged, and only gaps of 15% or more count). The most unusual one becomes an insight card on the Overview, and time charts in Overview, Explore and Forecast ring unusual periods, with how far off they were in the tooltip. Unfinished first and last periods are ignored, and the marks follow your filters.
@@ -22,6 +22,7 @@ Upload a CSV or Excel file and Asyst will:
 | `frontend/` | Next.js 16 + React 19 + TypeScript + Tailwind 4 + Recharts. Light and dark themes. |
 | `backend/main.py` | FastAPI app: datasets, profiling, charts, dashboard, forecast and change-analysis endpoints |
 | `backend/chatbot.py` | Ask-AI chat: planner, SQL sandbox, self-correction, narration |
+| `backend/explore_link.py` | Turns the SQL behind a chat chart into matching Explore settings |
 | `backend/analytics.py` | Aggregation, anomaly detection, forecasting (ETS), driver analysis and automatic insight cards |
 | `backend/studio.py` | Regression and AutoML |
 | `backend/store.py` | Per-upload dataset store (Parquet + JSON in `backend/data/`) |
@@ -118,7 +119,7 @@ npx eslint .
 | `POST` | `/api/datasets/{id}/filters/count` | Rows left after a `filters` object (`date_column`, `start`, `end`, `categories`) |
 | `POST` | `/api/datasets/{id}/aggregate` | Chart-ready aggregation (optional `filters`); time charts without a breakdown include `anomalies` |
 | `GET` | `/api/datasets/{id}/dashboard` | AI-picked dashboard with data (optional `filters` query parameter as JSON) |
-| `POST` | `/api/datasets/{id}/chat` | Ask AI (send `history` for follow-ups) |
+| `POST` | `/api/datasets/{id}/chat` | Ask AI (send `history` for follow-ups); chart answers include `explore` settings when Explore can redraw them |
 | `POST` | `/api/datasets/{id}/forecast` | Time-series forecast (optional `filters`), with unusual history periods in `anomalies` |
 | `POST` | `/api/datasets/{id}/drivers` | Why a metric changed (optional `filters`) |
 | `POST` | `/api/datasets/{id}/regression` | What drives a metric |

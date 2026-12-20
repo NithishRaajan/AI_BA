@@ -223,6 +223,44 @@ r = client.post(f"/api/datasets/{did}/chat", json={"question": "sales by region"
 j = r.json()
 check("chat query + chart", r.status_code == 200 and j["chart"]["type"] == "bar" and len(j["data"]) == 4 and j["sql"].startswith("SELECT"), j.get("chart"))
 check("chat sends history", any("SQL used: SELECT 1" in m["content"] for m in CALLS[-2] if isinstance(m, dict)))
+# chat: "Open in Explore" settings are read from the SQL, and redraw the same numbers
+def ask(sql, x, y, kind="bar"):
+    FAKE[:] = [json.dumps({"intent": "query", "sql": sql}),
+               json.dumps({"answer": "ok", "chart": {"type": kind, "x": x, "y": [y]}, "followups": []})]
+    return client.post(f"/api/datasets/{did}/chat", json={"question": "draw this chart"}).json()
+def redraw(e):
+    return client.post(f"/api/datasets/{did}/aggregate", json=e).json()["data"]
+check("chat explore settings", j["explore"] == {"chart_type": "bar", "x": "region", "y": "sales", "agg": "sum", "breakdown": None, "grain": None, "filters": None}
+      and np.allclose([d["s0"] for d in redraw(j["explore"])], [d["total_sales"] for d in j["data"]]), j.get("explore"))
+j = ask("""SELECT strftime(date_trunc('month', order_date), '%Y-%m') AS month, ROUND(AVG(sales), 1) AS avg_sales FROM data
+           WHERE region ILIKE 'east' AND lower(category) IN ('office', 'furniture') AND order_date >= DATE '2025-01-01' AND order_date < '2025-07-01'
+           GROUP BY 1 ORDER BY 1""", "month", "avg_sales", "line"); e = j["explore"]
+check("explore: month, average, filters", e and (e["x"], e["y"], e["agg"], e["grain"], e["chart_type"]) == ("order_date", "sales", "mean", "month", "line")
+      and e["filters"] == {"date_column": "order_date", "start": "2025-01-01", "end": "2025-06-30", "categories": {"region": ["East"], "category": ["Furniture", "Office"]}}
+      and [d["x"] for d in redraw(e)] == [d["month"] for d in j["data"]], e)
+e = ask("SELECT date_trunc('quarter', order_date) AS q, region, COUNT(*) AS n FROM data WHERE year(order_date) = 2025 GROUP BY ALL ORDER BY q", "q", "n", "line")["explore"]
+check("explore: split and row count", e and (e["breakdown"], e["agg"], e["y"], e["grain"]) == ("region", "count", None, "quarter") and e["filters"]["end"] == "2025-12-31", e)
+e = ask("SELECT units, sales FROM data LIMIT 100", "units", "sales", "scatter")["explore"]
+check("explore: scatter", e and (e["chart_type"], e["x"], e["y"]) == ("scatter", "units", "sales"), e)
+e = ask("SELECT region, SUM(sales) AS t FROM data GROUP BY 1 ORDER BY 2 DESC LIMIT 2", "region", "t")["explore"]
+check("explore: top 2", e and e["x"] == "region", e)
+unsupported = {
+    "expression": "SELECT region, SUM(sales) / SUM(units) AS t FROM data GROUP BY 1",
+    "distinct": "SELECT region, COUNT(DISTINCT category) AS t FROM data GROUP BY 1",
+    "number filter": "SELECT region, SUM(sales) AS t FROM data WHERE units > 5 GROUP BY 1",
+    "or": "SELECT region, SUM(sales) AS t FROM data WHERE region = 'East' OR category = 'Office' GROUP BY 1",
+    "having": "SELECT region, SUM(sales) AS t FROM data GROUP BY 1 HAVING SUM(sales) > 1",
+    "cte": "WITH a AS (SELECT * FROM data WHERE units > 5) SELECT region, SUM(sales) AS t FROM a GROUP BY 1",
+    "nulls skipped": "SELECT region, COUNT(discount) AS t FROM data GROUP BY 1",
+    "month of year": "SELECT month(order_date) AS region, SUM(sales) AS t FROM data GROUP BY 1",
+    "last months only": "SELECT date_trunc('month', order_date) AS region, SUM(sales) AS t FROM data GROUP BY 1 ORDER BY 1 DESC LIMIT 3",
+}
+offered = {}
+for name, sql in unsupported.items():
+    j = ask(sql, "region", "t")
+    if j["explore"] is not None or len(j["data"]) < 2:
+        offered[name] = (j["explore"], len(j["data"]), j.get("error"))
+check("explore: not offered when it can't match", not offered, offered)
 # chat: forecast intent goes to the ETS engine
 FAKE[:] = [json.dumps({"intent": "forecast", "forecast": {"metric": "sales", "agg": "sum", "date_column": "order_date", "grain": "month", "horizon": 3}})]
 r = client.post(f"/api/datasets/{did}/chat", json={"question": "forecast sales"}); j = r.json()

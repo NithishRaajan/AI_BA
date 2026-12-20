@@ -15,6 +15,7 @@ import config
 import llm
 import store
 from data_utils import is_numeric, json_safe, records
+from explore_link import explore_settings
 
 router = APIRouter()
 
@@ -367,6 +368,7 @@ def chat(dataset_id: str, req: ChatRequest):
     except llm.LLMUnavailable:
         narration = {}
 
+    chart = validate_chart(narration.get("chart") or {}, result)
     followups = [f for f in narration.get("followups", []) if isinstance(f, str)][:3]
     return json_safe({
         "intent": "query",
@@ -375,6 +377,7 @@ def chat(dataset_id: str, req: ChatRequest):
         "columns": list(result.columns),
         "data": rows,
         "row_count": int(len(result)),
-        "chart": validate_chart(narration.get("chart") or {}, result),
+        "chart": chart,
+        "explore": explore_settings(ds, sql, result, chart),
         "followups": followups,
     })

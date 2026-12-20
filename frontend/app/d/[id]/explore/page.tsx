@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { Suspense, useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { AreaChart as AreaIcon, BarChart3, LineChart as LineIcon, ScatterChart as ScatterIcon } from "lucide-react";
 
 import { useDataset, useFilters } from "@/components/app/dataset-context";
@@ -33,17 +34,22 @@ const GRAIN_OPTIONS = [
   { value: "year", label: "Year" },
 ];
 
-export default function ExplorePage() {
+const CHART_TYPES: ChartType[] = ["bar", "line", "area", "scatter"];
+
+function Explore() {
   const ds = useDataset();
+  const searchParams = useSearchParams();
   const { metrics, dimensions, dates, default_metric } = ds.profile.roles;
   const { filters } = useFilters();
 
-  const [type, setType] = useState<ChartType>(dates.length ? "line" : "bar");
-  const [x, setX] = useState<string>(dates[0] ?? dimensions[0] ?? ds.profile.columns[0]?.name ?? "");
-  const [y, setY] = useState<string>(default_metric ?? "");
-  const [agg, setAgg] = useState<Agg>(default_metric ? "sum" : "count");
-  const [breakdown, setBreakdown] = useState("");
-  const [grain, setGrain] = useState("");
+  // Starting settings can come from the address ("Open in Explore" in Ask AI); anything unknown is ignored
+  const fromUrl = <T extends string>(key: string, allowed: readonly T[]) => allowed.find((v) => v === searchParams.get(key));
+  const [type, setType] = useState<ChartType>(() => fromUrl("type", CHART_TYPES) ?? (dates.length ? "line" : "bar"));
+  const [x, setX] = useState<string>(() => fromUrl("x", ds.profile.columns.map((c) => c.name)) ?? dates[0] ?? dimensions[0] ?? ds.profile.columns[0]?.name ?? "");
+  const [y, setY] = useState<string>(() => fromUrl("y", metrics) ?? default_metric ?? "");
+  const [agg, setAgg] = useState<Agg>(() => fromUrl("agg", AGG_OPTIONS.map((a) => a.value)) ?? (default_metric ? "sum" : "count"));
+  const [breakdown, setBreakdown] = useState<string>(() => fromUrl("split", dimensions) ?? "");
+  const [grain, setGrain] = useState<string>(() => fromUrl("grain", GRAIN_OPTIONS.map((g) => g.value)) ?? "");
   const [result, setResult] = useState<AggregateResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -141,5 +147,13 @@ export default function ExplorePage() {
         </ChartCard>
       )}
     </div>
+  );
+}
+
+export default function ExplorePage() {
+  return (
+    <Suspense>
+      <Explore />
+    </Suspense>
   );
 }

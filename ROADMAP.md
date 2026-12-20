@@ -36,7 +36,7 @@ You can reorder, add or delete items at any time; the daily task always takes th
 - [x] **10. Anomaly detection over time.** Flag unusual days/weeks (robust z-score on the main metric) as insight cards and mark them on time-series charts. _(done 2026-12-16)_
 - [x] **11. Forecast by segment.** Forecast each value of a chosen category (e.g. per region) with small-multiple charts. _(done 2026-12-17)_
 - [x] **12. Correlation view.** Correlation matrix of numeric columns on the Data page, with the strongest pairs listed in plain words. _(done 2026-12-19)_
-- [ ] **13. Change chart type on chat answers.** Bar / line / table toggle under each Ask AI chart, and "Open in Explore" with the same settings.
+- [x] **13. Change chart type on chat answers.** Bar / line / table toggle under each Ask AI chart, and "Open in Explore" with the same settings. _(done 2026-12-20)_
 
 ## Phase 4: Sharing and workflow
 

@@ -251,6 +251,17 @@ export interface ChatChart {
   y?: string[];
 }
 
+/** Explore settings that redraw a chat chart with the same numbers. */
+export interface ExploreSettings {
+  chart_type: ChartType;
+  x: string;
+  y: string | null;
+  agg: Agg;
+  breakdown: string | null;
+  grain: Grain | null;
+  filters: Filters | null;
+}
+
 export interface ChatResponse {
   intent: "query" | "forecast" | "chat" | "clarify";
   answer: string;
@@ -260,6 +271,8 @@ export interface ChatResponse {
   data: Record<string, string | number | null>[];
   row_count: number;
   chart: ChatChart;
+  /** Missing or null when Explore can't show the same thing (e.g. a ratio or a filter on a number). */
+  explore?: ExploreSettings | null;
   followups: string[];
   forecast?: ForecastResult;
 }

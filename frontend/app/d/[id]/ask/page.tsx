@@ -1,16 +1,19 @@
 "use client";
 
 import { Suspense, useEffect, useRef, useState } from "react";
-import { useSearchParams } from "next/navigation";
-import { ArrowUp, CornerDownRight, Code2, RotateCcw, Sparkles, Table2 } from "lucide-react";
+import { useRouter, useSearchParams } from "next/navigation";
+import {
+  ArrowUp, BarChart3, ChartArea, CornerDownRight, Code2, Compass, LineChart as LineIcon, RotateCcw, ScatterChart as ScatterIcon, Sparkles, Table2,
+} from "lucide-react";
 
-import { useDataset } from "@/components/app/dataset-context";
+import { useDataset, useFilters } from "@/components/app/dataset-context";
 import { ChartCard } from "@/components/charts/chart-card";
 import { ChartView } from "@/components/charts/chart-view";
 import { ForecastChart } from "@/components/charts/forecast-chart";
 import { DataTable } from "@/components/data-table";
 import { Button } from "@/components/ui/button";
-import { api, type ChatResponse, type ChatTurn } from "@/lib/api";
+import { Segmented } from "@/components/ui/segmented";
+import { api, type ChartType, type ChatResponse, type ChatTurn, type ExploreSettings } from "@/lib/api";
 import { formatNumber, pretty } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
@@ -21,7 +24,46 @@ interface Message {
   error?: boolean;
 }
 
+type View = ChartType | "table";
+
+const VIEWS: Record<View, { value: View; label: string; icon: React.ReactNode }> = {
+  bar: { value: "bar", label: "Bar", icon: <BarChart3 /> },
+  line: { value: "line", label: "Line", icon: <LineIcon /> },
+  area: { value: "area", label: "Area", icon: <ChartArea /> },
+  scatter: { value: "scatter", label: "Scatter", icon: <ScatterIcon /> },
+  table: { value: "table", label: "Table", icon: <Table2 /> },
+};
+
+/** Bar, line and table, plus area if that's how the answer came. Two plain numbers only make sense as points. */
+function viewsFor(type: ChartType): View[] {
+  if (type === "scatter") return ["scatter", "table"];
+  return type === "area" ? ["bar", "line", "area", "table"] : ["bar", "line", "table"];
+}
+
+function OpenInExplore({ settings, view }: { settings: ExploreSettings; view: View }) {
+  const ds = useDataset();
+  const router = useRouter();
+  const { setFilters } = useFilters();
+
+  const open = () => {
+    const q = new URLSearchParams({ type: view === "table" ? settings.chart_type : view, x: settings.x, agg: settings.agg });
+    if (settings.y) q.set("y", settings.y);
+    if (settings.breakdown) q.set("split", settings.breakdown);
+    if (settings.grain) q.set("grain", settings.grain);
+    // The answer's own filters replace the filter bar's, otherwise Explore would show different numbers
+    setFilters(settings.filters ?? {});
+    router.push(`/d/${ds.id}/explore?${q}`);
+  };
+
+  return (
+    <Button variant="outline" size="sm" onClick={open} title="Opens this chart in Explore and sets the filter bar to match">
+      <Compass /> Open in Explore
+    </Button>
+  );
+}
+
 function AnswerVisual({ r }: { r: ChatResponse }) {
+  const [picked, setPicked] = useState<View | null>(null);
   const [showData, setShowData] = useState(false);
   const [showSql, setShowSql] = useState(false);
 
@@ -38,7 +80,9 @@ function AnswerVisual({ r }: { r: ChatResponse }) {
   const single = r.row_count === 1 && r.columns.length <= 2 && r.data[0];
   const numericCol = single ? r.columns.find((c) => typeof r.data[0][c] === "number") : undefined;
   const labelCol = single ? r.columns.find((c) => c !== numericCol && r.data[0][c] !== null) : undefined;
-  const hasChart = r.chart.type !== "none" && r.chart.x && r.chart.y?.length;
+  const chartType = r.chart.type !== "none" && r.chart.type !== "forecast" && r.chart.x && r.chart.y?.length ? r.chart.type : null;
+  const view = picked ?? chartType;
+  const overTime = chartType === "line" || chartType === "area";
 
   return (
     <div className="flex flex-col gap-3">
@@ -51,19 +95,25 @@ function AnswerVisual({ r }: { r: ChatResponse }) {
           <p className="text-3xl font-semibold tracking-tight tabular">{formatNumber(Number(r.data[0][numericCol]), { compact: false })}</p>
         </div>
       )}
-      {hasChart && r.chart.type !== "none" && r.chart.type !== "forecast" && (
-        <ChartCard title={r.chart.y!.map(pretty).join(", ")} subtitle={`by ${pretty(r.chart.x).toLowerCase()}`} table={{ columns, rows: r.data }}>
-          {r.chart.type === "scatter" ? (
+      {chartType && view && (
+        <ChartCard title={r.chart.y!.map(pretty).join(", ")} subtitle={`by ${pretty(r.chart.x).toLowerCase()}${view === "table" ? ` · ${r.data.length > 200 ? "first 200 of " : ""}${r.row_count.toLocaleString()} rows` : ""}`} table={{ columns, rows: r.data }} tableToggle={false}>
+          {view === "table" ? (
+            <DataTable columns={columns} rows={r.data.slice(0, 200)} maxHeight={320} />
+          ) : view === "scatter" ? (
             <ChartView type="scatter" data={r.data.map((d) => ({ x: d[r.chart.x!], y: d[r.chart.y![0]] }))}
               series={[{ key: "y", name: pretty(r.chart.y![0]) }]} xLabel={r.chart.x} height={260} />
           ) : (
-            <ChartView type={r.chart.type} data={r.data} xKey={r.chart.x} series={r.chart.y!.map((c) => ({ key: c, name: pretty(c) }))}
-              xKind="category" xLabel={pretty(r.chart.x)} height={260} />
+            <ChartView type={view} data={r.data} xKey={r.chart.x} series={r.chart.y!.map((c) => ({ key: c, name: pretty(c) }))}
+              xKind={overTime ? "time" : "category"} xLabel={pretty(r.chart.x)} height={260} />
           )}
         </ChartCard>
       )}
-      <div className="flex flex-wrap gap-1.5">
-        {r.data.length > 0 && !single && (
+      <div className="flex flex-wrap items-center gap-1.5">
+        {chartType && view && (
+          <Segmented label="Show answer as" labelHidden value={view} onChange={setPicked} options={viewsFor(chartType).map((v) => VIEWS[v])} />
+        )}
+        {chartType && view && r.explore && <OpenInExplore settings={r.explore} view={view} />}
+        {r.data.length > 0 && !single && !chartType && (
           <Button variant="outline" size="sm" onClick={() => setShowData((v) => !v)} aria-expanded={showData}>
             <Table2 /> {showData ? "Hide" : "Show"} data ({r.row_count.toLocaleString()} rows)
           </Button>

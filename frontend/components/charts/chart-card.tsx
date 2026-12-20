@@ -14,6 +14,7 @@ export function ChartCard({
   subtitle,
   children,
   table,
+  tableToggle = true,
   className,
   actions,
 }: {
@@ -21,6 +22,8 @@ export function ChartCard({
   subtitle?: string;
   children: React.ReactNode;
   table?: { columns: { key: string; label: string }[]; rows: object[] };
+  /** Set to false when the page has its own chart/table switch; CSV download stays. */
+  tableToggle?: boolean;
   className?: string;
   actions?: React.ReactNode;
 }) {
@@ -51,7 +54,7 @@ export function ChartCard({
         </div>
         <div className="flex shrink-0 items-center gap-0.5" data-export-ignore="true">
           {actions}
-          {table && (
+          {table && tableToggle && (
             <Button variant="ghost" size="icon-sm" onClick={() => setShowTable((v) => !v)} aria-pressed={showTable}
               aria-label={showTable ? "Show chart" : "Show as table"} title={showTable ? "Show chart" : "Show as table"}>
               <Table2 />
