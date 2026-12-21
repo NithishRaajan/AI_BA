@@ -33,6 +33,8 @@ class Dataset:
     fixes: list = field(default_factory=list)
     # Custom metrics (calculated columns): [{"name", "formula", "columns"}], in the order they were defined
     metrics: list = field(default_factory=list)
+    # Charts pinned to the Overview (see pins.py), oldest first
+    pins: list = field(default_factory=list)
     # Trained AutoML state (not persisted)
     ml: dict = field(default_factory=dict)
 
@@ -47,6 +49,7 @@ class Dataset:
             "version": self.version,
             "fixes": self.fixes,
             "metrics": self.metrics,
+            "pins": self.pins,
         }
 
 
@@ -80,11 +83,12 @@ def create(name: str, df: pd.DataFrame, date_columns: list, profile: dict, insig
     return ds
 
 
-def save(ds: Dataset) -> None:
-    """Write the dataset (rows + metadata) to disk and refresh the cache."""
+def save(ds: Dataset, rows: bool = True) -> None:
+    """Write the dataset to disk and refresh the cache. `rows=False` writes only the metadata, when no value changed."""
     os.makedirs(config.DATA_DIR, exist_ok=True)
     parquet_path, meta_path = _paths(ds.id)
-    ds.df.to_parquet(parquet_path, index=False)
+    if rows:
+        ds.df.to_parquet(parquet_path, index=False)
     with open(meta_path, "w", encoding="utf-8") as f:
         json.dump(json_safe({
             "name": ds.name,
@@ -97,6 +101,7 @@ def save(ds: Dataset) -> None:
             "version": ds.version,
             "fixes": ds.fixes,
             "metrics": ds.metrics,
+            "pins": ds.pins,
         }), f)
     with _lock:
         _cache[ds.id] = ds
@@ -127,6 +132,7 @@ def get(dataset_id: str) -> Dataset:
         version=meta.get("version", 1),
         fixes=meta.get("fixes", []),
         metrics=meta.get("metrics", []),
+        pins=meta.get("pins", []),
     )
     with _lock:
         _cache[dataset_id] = ds

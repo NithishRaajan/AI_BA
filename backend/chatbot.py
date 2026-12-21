@@ -165,7 +165,7 @@ def _history_messages(history: list[ChatTurn]) -> list:
     return msgs
 
 
-def _looks_like_time(series: pd.Series) -> bool:
+def looks_like_time(series: pd.Series) -> bool:
     if pd.api.types.is_datetime64_any_dtype(series):
         return True
     sample = series.dropna().astype(str).head(20)
@@ -179,7 +179,7 @@ def auto_chart(result: pd.DataFrame) -> dict:
     labels = [c for c in result.columns if c not in numeric]
     if labels and numeric:
         x = labels[0]
-        kind = "line" if _looks_like_time(result[x]) else ("bar" if len(result) <= 40 else "none")
+        kind = "line" if looks_like_time(result[x]) else ("bar" if len(result) <= 40 else "none")
         return {"type": kind, "x": x, "y": numeric[:4]} if kind != "none" else {"type": "none"}
     if len(numeric) >= 2:
         return {"type": "scatter", "x": numeric[0], "y": [numeric[1]]}

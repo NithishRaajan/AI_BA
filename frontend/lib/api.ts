@@ -94,6 +94,8 @@ export interface Dataset {
   fixes?: AppliedFix[];
   /** Custom metrics defined on the Data page, in the order they were added. */
   metrics?: CustomMetric[];
+  /** Charts pinned to the Overview, oldest first. */
+  pins?: Pin[];
 }
 
 export interface CustomMetric {
@@ -277,6 +279,30 @@ export interface ChatResponse {
   forecast?: ForecastResult;
 }
 
+/** How to redraw a pinned chart: Explore settings, the query behind a chat chart, or forecast settings. */
+export type PinSpec = { title: string } & (
+  | { kind: "explore"; chart_type: ChartType; x: string; y?: string | null; agg: Agg; breakdown?: string | null; grain?: Grain | null; filters?: Filters | null }
+  | { kind: "sql"; sql: string; chart: { type: ChartType; x: string; y: string[] } }
+  | { kind: "forecast"; date_column: string; metric: string | null; agg: string; grain?: Grain | null; horizon?: number | null; filters?: Filters | null }
+);
+
+export type Pin = PinSpec & { id: string };
+
+/** Current data of one pin; `error` says why it can't be drawn (e.g. its column was deleted). */
+export interface PinData {
+  id: string;
+  error: string | null;
+  /** Explore pins. */
+  result?: AggregateResult;
+  /** Forecast pins. */
+  forecast?: ForecastResult;
+  /** Pins of chat queries. */
+  columns?: string[];
+  data?: Record<string, string | number | null>[];
+  row_count?: number;
+  x_kind?: "time" | "category";
+}
+
 export interface ChatTurn {
   role: "user" | "assistant";
   content: string;
@@ -398,6 +424,10 @@ export const api = {
     request<{ source: "ai" | "rules"; charts: DashboardChart[]; rows: number }>(
       `/api/datasets/${id}/dashboard${filters ? `?filters=${encodeURIComponent(JSON.stringify(filters))}` : ""}`
     ),
+  pins: (id: string, filters?: Filters | null) =>
+    request<{ charts: PinData[] }>(`/api/datasets/${id}/pins${filters ? `?filters=${encodeURIComponent(JSON.stringify(filters))}` : ""}`),
+  pin: (id: string, spec: PinSpec) => request<Dataset>(`/api/datasets/${id}/pins`, json(spec)),
+  unpin: (id: string, pinId: string) => request<Dataset>(`/api/datasets/${id}/pins/${pinId}`, { method: "DELETE" }),
   forecast: (id: string, body: { date_column: string; metric: string | null; agg: "sum" | "mean" | "count"; grain?: Grain | null; horizon?: number | null; filters?: Filters | null }) =>
     request<ForecastResult>(`/api/datasets/${id}/forecast`, json(body)),
   forecastSegments: (id: string, body: { date_column: string; metric: string | null; agg: "sum" | "mean" | "count"; segment_by: string; limit?: number; grain?: Grain | null; horizon?: number | null; filters?: Filters | null }) =>

@@ -9,10 +9,11 @@ import { ErrorNote, PageHeader } from "@/components/app/states";
 import { ChartCard } from "@/components/charts/chart-card";
 import { ChartView } from "@/components/charts/chart-view";
 import { aggregateTable, chartSubtitle } from "@/components/charts/helpers";
+import { PinButton } from "@/components/charts/pin-button";
 import { Segmented } from "@/components/ui/segmented";
 import { Select } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
-import { api, type AggregateResult, type Agg, type ChartType, type Grain } from "@/lib/api";
+import { api, type AggregateResult, type Agg, type ChartType, type Grain, type PinSpec } from "@/lib/api";
 import { pretty } from "@/lib/format";
 import { isRatioMetric } from "@/lib/metrics";
 
@@ -98,6 +99,19 @@ function Explore() {
         ? `Rows by ${pretty(effectiveX).toLowerCase()}`
         : `${AGG_OPTIONS.find((a) => a.value === agg)?.label} of ${pretty(effectiveY).toLowerCase()} by ${pretty(effectiveX).toLowerCase()}`;
 
+  // Same settings as the request above, so the pinned chart shows the same numbers
+  const pin: PinSpec = {
+    kind: "explore",
+    title,
+    chart_type: type,
+    x: effectiveX,
+    y: agg === "count" && type !== "scatter" ? null : effectiveY || null,
+    agg,
+    breakdown: breakdown && breakdown !== effectiveX ? breakdown : null,
+    grain: isTime && grain ? (grain as Grain) : null,
+    filters,
+  };
+
   return (
     <div className="flex flex-col gap-6">
       <PageHeader title="Explore" description="Build any chart. Grouping runs on the server, so large files stay fast." />
@@ -133,7 +147,7 @@ function Explore() {
       {error && <ErrorNote message={error} />}
       {!result && !error && <Skeleton className="h-96" />}
       {result && (
-        <ChartCard title={title} subtitle={chartSubtitle(result)} table={aggregateTable(result)} className={loading ? "opacity-60 transition-opacity" : ""}>
+        <ChartCard title={title} subtitle={chartSubtitle(result)} table={aggregateTable(result)} actions={<PinButton spec={pin} disabled={loading || !!error} />} className={loading ? "opacity-60 transition-opacity" : ""}>
           <ChartView
             type={type}
             data={result.data}

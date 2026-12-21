@@ -8,8 +8,10 @@ import {
 
 import { useDataset, useFilters } from "@/components/app/dataset-context";
 import { ChartCard } from "@/components/charts/chart-card";
-import { ChartView } from "@/components/charts/chart-view";
 import { ForecastChart } from "@/components/charts/forecast-chart";
+import { forecastTable } from "@/components/charts/helpers";
+import { PinButton } from "@/components/charts/pin-button";
+import { QueryChart } from "@/components/charts/query-chart";
 import { DataTable } from "@/components/data-table";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/segmented";
@@ -68,11 +70,17 @@ function AnswerVisual({ r }: { r: ChatResponse }) {
   const [showSql, setShowSql] = useState(false);
 
   if (r.chart.type === "forecast" && r.forecast) {
+    const { series_label, method, date_column, metric, agg, grain, horizon } = r.forecast;
+    const title = `${series_label} forecast`;
     return (
-      <ChartCard title={`${r.forecast.series_label} forecast`} subtitle={`${r.forecast.method} · per ${r.forecast.grain}`}
-        table={{ columns: [{ key: "x", label: "Period" }, { key: "value", label: "Forecast" }, { key: "lower", label: "Low (80%)" }, { key: "upper", label: "High (80%)" }], rows: r.forecast.forecast }}>
-        <ForecastChart result={r.forecast} height={260} />
-      </ChartCard>
+      <div className="flex flex-col gap-3">
+        <ChartCard title={title} subtitle={`${method} · per ${grain}`} table={forecastTable(r.forecast)}>
+          <ForecastChart result={r.forecast} height={260} />
+        </ChartCard>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <PinButton spec={{ kind: "forecast", title, date_column, metric, agg, grain, horizon }} />
+        </div>
+      </div>
     );
   }
 
@@ -99,12 +107,8 @@ function AnswerVisual({ r }: { r: ChatResponse }) {
         <ChartCard title={r.chart.y!.map(pretty).join(", ")} subtitle={`by ${pretty(r.chart.x).toLowerCase()}${view === "table" ? ` · ${r.data.length > 200 ? "first 200 of " : ""}${r.row_count.toLocaleString()} rows` : ""}`} table={{ columns, rows: r.data }} tableToggle={false}>
           {view === "table" ? (
             <DataTable columns={columns} rows={r.data.slice(0, 200)} maxHeight={320} />
-          ) : view === "scatter" ? (
-            <ChartView type="scatter" data={r.data.map((d) => ({ x: d[r.chart.x!], y: d[r.chart.y![0]] }))}
-              series={[{ key: "y", name: pretty(r.chart.y![0]) }]} xLabel={r.chart.x} height={260} />
           ) : (
-            <ChartView type={view} data={r.data} xKey={r.chart.x} series={r.chart.y!.map((c) => ({ key: c, name: pretty(c) }))}
-              xKind={overTime ? "time" : "category"} xLabel={pretty(r.chart.x)} height={260} />
+            <QueryChart type={view} data={r.data} x={r.chart.x!} y={r.chart.y!} overTime={overTime} />
           )}
         </ChartCard>
       )}
@@ -113,6 +117,14 @@ function AnswerVisual({ r }: { r: ChatResponse }) {
           <Segmented label="Show answer as" labelHidden value={view} onChange={setPicked} options={viewsFor(chartType).map((v) => VIEWS[v])} />
         )}
         {chartType && view && r.explore && <OpenInExplore settings={r.explore} view={view} />}
+        {chartType && view && r.sql && (
+          <PinButton spec={{
+            kind: "sql",
+            title: `${r.chart.y!.map(pretty).join(", ")} by ${pretty(r.chart.x).toLowerCase()}`.slice(0, 200),
+            sql: r.sql,
+            chart: { type: view === "table" ? chartType : view, x: r.chart.x!, y: r.chart.y! },
+          }} />
+        )}
         {r.data.length > 0 && !single && !chartType && (
           <Button variant="outline" size="sm" onClick={() => setShowData((v) => !v)} aria-expanded={showData}>
             <Table2 /> {showData ? "Hide" : "Show"} data ({r.row_count.toLocaleString()} rows)

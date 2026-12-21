@@ -7,6 +7,7 @@ import {
 } from "lucide-react";
 
 import { useDataset, useFilters } from "@/components/app/dataset-context";
+import { PinnedCharts } from "@/components/app/pinned-charts";
 import { ErrorNote, PageHeader } from "@/components/app/states";
 import { ChartCard } from "@/components/charts/chart-card";
 import { ChartView } from "@/components/charts/chart-view";
@@ -134,7 +135,7 @@ export default function OverviewPage() {
           </div>
           <div className="grid content-start gap-3 sm:grid-cols-2">
             {filters && (
-              <p className="text-xs text-muted-foreground sm:col-span-2">The AI summary and these insights describe all rows; the dashboard below follows your filters.</p>
+              <p className="text-xs text-muted-foreground sm:col-span-2">The AI summary and these insights describe all rows; the charts below follow your filters.</p>
             )}
             {p.insights.map((card, i) => (
               <InsightTile key={i} card={card} />
@@ -142,6 +143,8 @@ export default function OverviewPage() {
           </div>
         </section>
       )}
+
+      <PinnedCharts />
 
       <section className="flex flex-col gap-4">
         <div className="flex items-center justify-between">

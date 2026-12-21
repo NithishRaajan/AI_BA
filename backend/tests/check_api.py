@@ -489,6 +489,55 @@ cols = {c["name"]: c for c in j.get("profile", {}).get("columns", [])}
 check("fix recomputes metrics", r.status_code == 200 and cols.get("double", {}).get("null_count") == 0
       and cols["double"].get("formula") == "amount * 2", cols.get("double"))
 
+# pinned charts: saved with the dataset, redrawn from the current rows, following filters and renames
+def pin(body, d=did):
+    return client.post(f"/api/datasets/{d}/pins", json=body)
+def drawn(**filters):
+    r = client.get(f"/api/datasets/{did}/pins", params={"filters": json.dumps(filters)} if filters else {})
+    return r.json()["charts"] if r.status_code == 200 else r.text
+explore_pin = {"kind": "explore", "title": "Sum of sales by region", "chart_type": "bar", "x": "region", "y": "sales", "agg": "sum",
+               "filters": {"categories": {"category": ["Office"]}}}
+sql_pin = {"kind": "sql", "title": "Sales per unit by region", "chart": {"type": "bar", "x": "region", "y": ["per_unit"]},
+           "sql": "SELECT region, SUM(sales) / SUM(qty) AS per_unit FROM data WHERE region <> 'sales' GROUP BY 1 ORDER BY 1"}
+check("no pins at first", client.get(f"/api/datasets/{did}").json()["pins"] == [] and drawn() == [])
+r = pin(explore_pin)
+check("pin an Explore chart", r.status_code == 200 and [p["title"] for p in r.json()["pins"]] == ["Sum of sales by region"], r.text[:160])
+check("pinning twice keeps one", len(pin(explore_pin).json()["pins"]) == 1)
+check("pin a chat query", len(pin(sql_pin).json().get("pins", [])) == 2)
+r = pin({"kind": "forecast", "title": "Total sales forecast", "date_column": "order_date", "metric": "sales", "grain": "month", "horizon": 3})
+check("pin a forecast", r.status_code == 200 and len(r.json()["pins"]) == 3, r.text[:160])
+want = client.post(f"/api/datasets/{did}/aggregate", json={k: v for k, v in explore_pin.items() if k not in ("kind", "title")}).json()
+charts = drawn()
+check("pins are drawn", len(charts) == 3 and not any(c["error"] for c in charts) and charts[0]["result"] == want
+      and len(charts[1]["data"]) == 4 and charts[1]["x_kind"] == "category" and len(charts[2]["forecast"]["forecast"]) == 3, str(charts)[:160])
+charts = drawn(categories={"region": ["East"]})
+check("pins follow the filter bar", [d["x"] for d in charts[0]["result"]["data"]] == ["East"] and [d["region"] for d in charts[1]["data"]] == ["East"]
+      and np.isclose(charts[0]["result"]["data"][0]["s0"], next(d["s0"] for d in want["data"] if d["x"] == "East")), str(charts)[:160])
+charts = drawn(categories={"category": ["Furniture"]})
+check("one empty pin doesn't break the rest", "No rows match" in (charts[0]["error"] or "") and not charts[1]["error"], str(charts)[:160])
+bad = {"unknown column": {**explore_pin, "x": "nope"}, "write query": {**sql_pin, "sql": "DROP TABLE data"},
+       "file access": {**sql_pin, "sql": "SELECT content AS region, 1 AS per_unit FROM read_text('../README.md')"},
+       "missing result column": {**sql_pin, "chart": {"type": "bar", "x": "region", "y": ["other"]}},
+       "text values": {**sql_pin, "chart": {"type": "bar", "x": "per_unit", "y": ["region"]}}}
+codes = {k: pin(b).status_code for k, b in bad.items()}
+check("charts that can't be drawn aren't pinned", set(codes.values()) == {400} and len(client.get(f"/api/datasets/{did}").json()["pins"]) == 3, codes)
+client.patch(f"/api/datasets/{did}/columns/region", json={"name": "Zone"})
+client.patch(f"/api/datasets/{did}/columns/sales", json={"name": "Income"})
+store._cache.clear()
+charts, saved = drawn(), client.get(f"/api/datasets/{did}").json()["pins"]
+check("pins survive reload and column renames", not any(c["error"] for c in charts) and charts[0]["result"]["x"] == "zone"
+      and charts[0]["result"]["data"] == want["data"] and saved[0]["title"] == "Sum of income by zone"
+      and "<> 'sales'" in saved[1]["sql"] and saved[2]["metric"] == "income", [c["error"] for c in charts] + saved)
+fix = client.get(f"/api/datasets/{did}/fixes").json()["fixes"][0]["id"]
+r = client.post(f"/api/datasets/{did}/fixes", json={"fix_id": fix})
+check("new version keeps the pins", r.status_code == 200 and len(r.json()["pins"]) == 3, r.text[:120])
+r = client.delete(f"/api/datasets/{did}/pins/{saved[0]['id']}")
+check("unpin", r.status_code == 200 and [p["id"] for p in r.json()["pins"]] == [p["id"] for p in saved[1:]], r.text[:160])
+check("unknown pin -> 404", client.delete(f"/api/datasets/{did}/pins/{saved[0]['id']}").status_code == 404)
+for i in range(3, 13):
+    r = pin({"kind": "explore", "title": f"Chart {i}", "x": "zone", "agg": "count", "limit": i})
+check("at most 12 pins", r.status_code == 200 and pin(explore_pin | {"x": "zone", "y": "income"}).status_code == 400, r.text[:120])
+
 check("delete", client.delete(f"/api/datasets/{did}").status_code == 200 and client.get(f"/api/datasets/{did}").status_code == 404)
 
 print(f"\n{sum(ok_count)}/{len(ok_count)} checks passed")

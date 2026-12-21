@@ -1,4 +1,4 @@
-import type { AggregateResult } from "@/lib/api";
+import type { AggregateResult, ForecastResult } from "@/lib/api";
 import { pretty } from "@/lib/format";
 
 /** Table view (columns + rows) for an aggregation result, using readable series names. */
@@ -16,6 +16,14 @@ export function aggregateTable(result: AggregateResult) {
   return {
     columns: [{ key: "x", label: pretty(result.x) }, ...result.series.map((s) => ({ key: s.key, label: s.name }))],
     rows: result.data,
+  };
+}
+
+/** Table view of the forecasted periods. */
+export function forecastTable(result: ForecastResult) {
+  return {
+    columns: [{ key: "x", label: "Period" }, { key: "value", label: "Forecast" }, { key: "lower", label: "Low (80%)" }, { key: "upper", label: "High (80%)" }],
+    rows: result.forecast,
   };
 }
 

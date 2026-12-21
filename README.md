@@ -13,6 +13,7 @@ Upload a CSV or Excel file and Asyst will:
 - **Spot unusual days and weeks.** Each period of the main metric is compared with the periods around it (robust z-score on the gap, so trends and slow seasons aren't flagged, and only gaps of 15% or more count). The most unusual one becomes an insight card on the Overview, and time charts in Overview, Explore and Forecast ring unusual periods, with how far off they were in the tooltip. Unfinished first and last periods are ignored, and the marks follow your filters.
 - **Forecast.** Tries several exponential-smoothing models plus a seasonal baseline, picks the one that best predicted your recent history, and shows an 80% likely range and its measured accuracy. Pick **Split by** (e.g. region) to forecast each of the 6 largest values separately, shown as small-multiple charts on one shared scale and the same date range.
 - **Build dashboards.** An AI-picked dashboard (validated against your columns, with rule-based fallback) and a chart builder where all grouping runs on the server.
+- **Pin charts.** **Pin to Overview** on any Explore chart or Ask AI chart (forecasts too) keeps it in a Pinned charts section on the Overview, saved with the dataset (up to 12). Pins are recalculated from the current data rather than stored as pictures: they follow the filter bar, column renames and new dataset versions, and an Explore chart also keeps the filters it was pinned with.
 - **Model.** One-click AutoML (linear, random forest, gradient boosting) with permutation importance and a what-if simulator, plus a regression view of which inputs significantly drive a metric.
 
 ## Project layout
@@ -23,6 +24,7 @@ Upload a CSV or Excel file and Asyst will:
 | `backend/main.py` | FastAPI app: datasets, profiling, charts, dashboard, forecast and change-analysis endpoints |
 | `backend/chatbot.py` | Ask-AI chat: planner, SQL sandbox, self-correction, narration |
 | `backend/explore_link.py` | Turns the SQL behind a chat chart into matching Explore settings |
+| `backend/pins.py` | Charts pinned to the Overview: stores how to draw them and redraws them from current data |
 | `backend/analytics.py` | Aggregation, anomaly detection, forecasting (ETS), driver analysis and automatic insight cards |
 | `backend/studio.py` | Regression and AutoML |
 | `backend/store.py` | Per-upload dataset store (Parquet + JSON in `backend/data/`) |
@@ -119,6 +121,8 @@ npx eslint .
 | `POST` | `/api/datasets/{id}/filters/count` | Rows left after a `filters` object (`date_column`, `start`, `end`, `categories`) |
 | `POST` | `/api/datasets/{id}/aggregate` | Chart-ready aggregation (optional `filters`); time charts without a breakdown include `anomalies` |
 | `GET` | `/api/datasets/{id}/dashboard` | AI-picked dashboard with data (optional `filters` query parameter as JSON) |
+| `GET / POST` | `/api/datasets/{id}/pins` | Pinned charts with current data (optional `filters` query parameter as JSON); pin a chart (`kind`: `explore`, `sql` or `forecast`, plus its settings) |
+| `DELETE` | `/api/datasets/{id}/pins/{pin_id}` | Unpin a chart |
 | `POST` | `/api/datasets/{id}/chat` | Ask AI (send `history` for follow-ups); chart answers include `explore` settings when Explore can redraw them |
 | `POST` | `/api/datasets/{id}/forecast` | Time-series forecast (optional `filters`), with unusual history periods in `anomalies` |
 | `POST` | `/api/datasets/{id}/drivers` | Why a metric changed (optional `filters`) |

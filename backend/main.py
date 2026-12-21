@@ -8,17 +8,18 @@ import sys
 
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 import analytics
 import cleaning
 import config
 import llm
 import metrics as custom_metrics
+import pins as pinned
 import store
 from chatbot import router as chatbot_router
 from data_utils import json_safe, records
@@ -156,6 +157,7 @@ def update_column(dataset_id: str, column: str, req: ColumnChange):
     df, dates, overrides, name = change_column(ds.df, ds.date_columns, ds.role_overrides, column, req.role, req.name)
     if name != column:
         ds.metrics = custom_metrics.rename(ds.metrics, column, name)
+        ds.pins = pinned.rename(ds.pins, column, name)
     df = custom_metrics.recompute(df, ds.metrics)  # e.g. text that became numbers
     profile = refresh(ds, df, dates, overrides)
     ds.df, ds.date_columns, ds.role_overrides, ds.profile = df, dates, overrides, profile
@@ -189,7 +191,7 @@ def apply_fix(dataset_id: str, req: FixRequest):
     name = f"{base_name} (v{version})"
     new = store.create(name, df, ds.date_columns, profile, summarize(name, profile),
                        role_overrides=dict(ds.role_overrides), parent_id=ds.id, version=version,
-                       metrics=[dict(m) for m in ds.metrics],
+                       metrics=[dict(m) for m in ds.metrics], pins=[dict(p) for p in ds.pins],
                        fixes=[*ds.fixes, {"id": fix["id"], "title": fix["title"], "affected_rows": fix["affected_rows"]}])
     return dataset_payload(new)
 
@@ -255,6 +257,14 @@ class Filters(BaseModel):
     start: str | None = None  # YYYY-MM-DD, inclusive
     end: str | None = None    # YYYY-MM-DD, inclusive
     categories: dict[str, list[str]] = {}
+
+
+def parse_filters(text: str | None) -> Filters | None:
+    """Filters sent as a JSON query parameter."""
+    try:
+        return Filters.model_validate_json(text) if text else None
+    except ValueError:
+        raise HTTPException(status_code=400, detail="The filters parameter is not valid JSON.")
 
 
 def filtered(ds: store.Dataset, filters: Filters | None):
@@ -387,10 +397,7 @@ def _propose_charts(ds: store.Dataset) -> tuple[list, str]:
 def dashboard(dataset_id: str, filters: str | None = None):
     """`filters` is an optional JSON-encoded Filters object."""
     ds = store.get(dataset_id)
-    try:
-        parsed = Filters.model_validate_json(filters) if filters else None
-    except ValueError:
-        raise HTTPException(status_code=400, detail="The filters parameter is not valid JSON.")
+    parsed = parse_filters(filters)
     df = filtered(ds, parsed)
     specs, source = _dashboard_specs_for(ds)
 
@@ -435,6 +442,59 @@ def forecast_segments(dataset_id: str, req: SegmentForecastRequest):
     return json_safe(analytics.forecast_segments(filtered(ds, req.filters), ds.date_columns, req.date_column, req.metric,
                                                  req.segment_by, req.agg, req.horizon, req.grain,
                                                  last_date=data_end(ds, req.filters, req.date_column), limit=req.limit))
+
+
+# ---------------------------------------------------------------- charts pinned to the Overview
+PinTitle = Annotated[str, Field(min_length=1, max_length=200)]
+
+
+class ExplorePin(AggregateRequest):
+    kind: Literal["explore"]
+    title: PinTitle
+
+
+class ForecastPin(ForecastRequest):
+    kind: Literal["forecast"]
+    title: PinTitle
+
+
+class SqlPinChart(BaseModel):
+    type: ChartType
+    x: str
+    y: list[str] = Field(min_length=1, max_length=4)
+
+
+class SqlPin(BaseModel):
+    kind: Literal["sql"]
+    title: PinTitle
+    sql: str = Field(min_length=1, max_length=10_000)
+    chart: SqlPinChart
+
+
+@app.get("/api/datasets/{dataset_id}/pins")
+def get_pins(dataset_id: str, filters: str | None = None):
+    """Data for every pinned chart. `filters` is an optional JSON-encoded Filters object."""
+    ds = store.get(dataset_id)
+    parsed = parse_filters(filters)
+    return json_safe({"charts": pinned.draw_all(ds, filtered(ds, parsed), parsed.model_dump() if parsed else None)})
+
+
+@app.post("/api/datasets/{dataset_id}/pins")
+def add_pin(dataset_id: str, req: Annotated[ExplorePin | ForecastPin | SqlPin, Field(discriminator="kind")]):
+    ds = store.get(dataset_id)
+    ds.pins = pinned.add(ds, req.model_dump())
+    store.save(ds, rows=False)
+    return dataset_payload(ds)
+
+
+@app.delete("/api/datasets/{dataset_id}/pins/{pin_id}")
+def delete_pin(dataset_id: str, pin_id: str):
+    ds = store.get(dataset_id)
+    if not any(p["id"] == pin_id for p in ds.pins):
+        raise HTTPException(status_code=404, detail="That chart is not pinned.")
+    ds.pins = [p for p in ds.pins if p["id"] != pin_id]
+    store.save(ds, rows=False)
+    return dataset_payload(ds)
 
 
 class DriversRequest(BaseModel):
