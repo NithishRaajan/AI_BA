@@ -17,6 +17,7 @@ export function ChartCard({
   tableToggle = true,
   className,
   actions,
+  reportBlock,
 }: {
   title: string;
   subtitle?: string;
@@ -26,6 +27,8 @@ export function ChartCard({
   tableToggle?: boolean;
   className?: string;
   actions?: React.ReactNode;
+  /** Include this card in the PDF report (see lib/report-pdf.ts). */
+  reportBlock?: "full" | "half";
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [showTable, setShowTable] = useState(false);
@@ -46,7 +49,7 @@ export function ChartCard({
   };
 
   return (
-    <section ref={ref} className={cn("flex min-w-0 flex-col gap-4 rounded-xl bg-card p-4 ring-1 ring-border sm:p-5", className)}>
+    <section ref={ref} data-report={reportBlock} className={cn("flex min-w-0 flex-col gap-4 rounded-xl bg-card p-4 ring-1 ring-border sm:p-5", className)}>
       <header className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <h3 className="truncate text-sm font-semibold">{title}</h3>

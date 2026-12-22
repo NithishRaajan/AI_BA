@@ -28,7 +28,7 @@ function PinnedCard({ pin, chart, onUnpin, busy }: { pin: Pin; chart: PinData; o
 
   if (chart.error) {
     return (
-      <ChartCard title={pin.title} subtitle={subtitle("")} actions={actions}>
+      <ChartCard reportBlock="half" title={pin.title} subtitle={subtitle("")} actions={actions}>
         <p className="py-12 text-center text-sm text-muted-foreground">{chart.error}</p>
       </ChartCard>
     );
@@ -36,7 +36,7 @@ function PinnedCard({ pin, chart, onUnpin, busy }: { pin: Pin; chart: PinData; o
   if (pin.kind === "explore" && chart.result) {
     const r = chart.result;
     return (
-      <ChartCard title={pin.title} subtitle={subtitle(chartSubtitle(r))} table={aggregateTable(r)} actions={actions}>
+      <ChartCard reportBlock="half" title={pin.title} subtitle={subtitle(chartSubtitle(r))} table={aggregateTable(r)} actions={actions}>
         <ChartView type={pin.chart_type} data={r.data} series={r.series} xKind={r.x_kind}
           stacked={!!r.breakdown && (pin.chart_type === "bar" || pin.chart_type === "area") && (r.agg === "sum" || r.agg === "count")}
           xLabel={pretty(r.x)} height={260} unusual={r.anomalies} />
@@ -45,14 +45,14 @@ function PinnedCard({ pin, chart, onUnpin, busy }: { pin: Pin; chart: PinData; o
   }
   if (pin.kind === "forecast" && chart.forecast) {
     return (
-      <ChartCard title={pin.title} subtitle={subtitle(`${chart.forecast.method} · per ${chart.forecast.grain}`)} table={forecastTable(chart.forecast)} actions={actions}>
+      <ChartCard reportBlock="half" title={pin.title} subtitle={subtitle(`${chart.forecast.method} · per ${chart.forecast.grain}`)} table={forecastTable(chart.forecast)} actions={actions}>
         <ForecastChart result={chart.forecast} height={260} />
       </ChartCard>
     );
   }
   if (pin.kind === "sql" && chart.data) {
     return (
-      <ChartCard title={pin.title} subtitle="From Ask AI" actions={actions}
+      <ChartCard reportBlock="half" title={pin.title} subtitle="From Ask AI" actions={actions}
         table={{ columns: (chart.columns ?? []).map((c) => ({ key: c, label: pretty(c) })), rows: chart.data }}>
         <QueryChart type={pin.chart.type} data={chart.data} x={pin.chart.x} y={pin.chart.y} overTime={chart.x_kind === "time"} />
       </ChartCard>
@@ -102,7 +102,7 @@ export function PinnedCharts() {
 
   return (
     <section className="flex flex-col gap-4">
-      <div className="min-w-0">
+      <div className="min-w-0" data-report="heading">
         <h2 className="text-base font-semibold">Pinned charts</h2>
         {filters && <p className="truncate text-xs text-muted-foreground">Filtered: {describeFilters(filters)}</p>}
       </div>

@@ -41,7 +41,7 @@ You can reorder, add or delete items at any time; the daily task always takes th
 ## Phase 4: Sharing and workflow
 
 - [x] **14. Pin charts to the dashboard.** Pin any Explore or chat chart to the Overview; pins are saved with the dataset. _(done 2026-12-21)_
-- [ ] **15. Export a report.** One-click PDF of the Overview (KPIs, AI summary, insights, pinned charts).
+- [x] **15. Export a report.** One-click PDF of the Overview (KPIs, AI summary, insights, pinned charts). _(done 2026-12-22)_
 - [ ] **16. Chat history per dataset.** Save conversations on the server and show past chats in Ask AI.
 - [ ] **17. Streaming answers.** Stream the chat answer text as it is generated (Server-Sent Events) so long answers appear immediately.
 - [ ] **18. Answer language.** Setting to answer in English, Hindi or Tamil (summaries, chat and insight text).
