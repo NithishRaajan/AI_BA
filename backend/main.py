@@ -15,6 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 import analytics
+import chats
 import cleaning
 import config
 import llm
@@ -37,6 +38,7 @@ app.add_middleware(
 )
 
 app.include_router(chatbot_router)
+app.include_router(chats.router)
 app.include_router(studio_router)
 
 ChartType = Literal["bar", "line", "area", "scatter"]
@@ -115,6 +117,7 @@ def get_dataset(dataset_id: str):
 @app.delete("/api/datasets/{dataset_id}")
 def delete_dataset(dataset_id: str):
     store.delete(dataset_id)
+    chats.delete_all(dataset_id)
     return {"deleted": dataset_id}
 
 

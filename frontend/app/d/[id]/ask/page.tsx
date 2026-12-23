@@ -1,9 +1,9 @@
 "use client";
 
 import { Suspense, useEffect, useRef, useState } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
-  ArrowUp, BarChart3, ChartArea, CornerDownRight, Code2, Compass, LineChart as LineIcon, RotateCcw, ScatterChart as ScatterIcon, Sparkles, Table2,
+  ArrowUp, BarChart3, ChartArea, CornerDownRight, Code2, Compass, History, LineChart as LineIcon, RotateCcw, ScatterChart as ScatterIcon, Sparkles, Table2, Trash2,
 } from "lucide-react";
 
 import { useDataset, useFilters } from "@/components/app/dataset-context";
@@ -15,8 +15,9 @@ import { QueryChart } from "@/components/charts/query-chart";
 import { DataTable } from "@/components/data-table";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/segmented";
-import { api, type ChartType, type ChatResponse, type ChatTurn, type ExploreSettings } from "@/lib/api";
-import { formatNumber, pretty } from "@/lib/format";
+import { Skeleton } from "@/components/ui/skeleton";
+import { api, ApiError, type ChartType, type ChatResponse, type ChatSummary, type ChatTurn, type ExploreSettings } from "@/lib/api";
+import { formatNumber, pretty, timeAgo } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 interface Message {
@@ -144,18 +145,72 @@ function AnswerVisual({ r }: { r: ChatResponse }) {
   );
 }
 
+function PastChats({ chats, error, current, onOpen, onDelete }: {
+  chats: ChatSummary[] | null;
+  error: string | null;
+  current: string | null;
+  onOpen: (id: string) => void;
+  onDelete: (chat: ChatSummary) => void;
+}) {
+  return (
+    <section id="past-chats" aria-label="Past chats" className="mb-4 rounded-xl bg-card p-2 ring-1 ring-border">
+      {error && <p role="alert" className="px-2 py-1.5 text-sm text-down">{error}</p>}
+      {!chats && !error && <Skeleton className="h-9" />}
+      {chats?.length === 0 && <p className="px-2 py-1.5 text-sm text-muted-foreground">No past chats yet. Your questions and answers are saved here.</p>}
+      {chats && chats.length > 0 && (
+        <ul className="flex max-h-72 flex-col gap-0.5 overflow-y-auto">
+          {chats.map((c) => (
+            <li key={c.id} className={cn("flex items-center gap-1 rounded-lg pr-1 transition-colors hover:bg-muted", c.id === current && "bg-muted")}>
+              <button type="button" onClick={() => onOpen(c.id)} aria-current={c.id === current || undefined}
+                className="flex min-w-0 flex-1 items-baseline gap-3 rounded-lg px-2 py-2 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
+                <span className={cn("min-w-0 flex-1 truncate", c.id === current && "font-medium")}>{c.title}</span>
+                <span className="shrink-0 text-xs text-muted-foreground">
+                  {c.questions} {c.questions === 1 ? "question" : "questions"} · {timeAgo(c.updated_at)}
+                </span>
+              </button>
+              <Button variant="ghost" size="icon-sm" onClick={() => onDelete(c)} aria-label={`Delete chat: ${c.title}`}>
+                <Trash2 />
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
 function Chat() {
   const ds = useDataset();
+  const pathname = usePathname();
   const searchParams = useSearchParams();
+  // The open chat is in the address (?chat=...), so refresh, Back and links all lead to it
+  const chatParam = searchParams.get("chat");
+  const [chats, setChats] = useState<ChatSummary[] | null>(null);
+  const [chatsError, setChatsError] = useState<string | null>(null);
+  const [showChats, setShowChats] = useState(false);
+  const [loading, setLoading] = useState(false);
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
   const sentInitial = useRef(false);
+  const openChat = useRef<string | null>(null);
+  // Goes up whenever another chat is shown, so a late answer doesn't land in the wrong one
+  const view = useRef(0);
+
+  const refreshChats = () =>
+    api.chats(ds.id).then(
+      (r) => {
+        setChats(r.chats);
+        setChatsError(null);
+      },
+      (e: Error) => setChatsError(e.message)
+    );
 
   const send = async (text: string) => {
     const question = text.trim();
-    if (!question || busy) return;
+    if (!question || busy || loading) return;
+    const sentFrom = view.current;
     const history: ChatTurn[] = messages
       .filter((m) => !m.error)
       .slice(-6)
@@ -164,14 +219,80 @@ function Chat() {
     setInput("");
     setBusy(true);
     try {
-      const response = await api.chat(ds.id, question, history);
+      const response = await api.chat(ds.id, question, history, openChat.current);
+      refreshChats();
+      if (view.current !== sentFrom) return; // it's in Past chats
+      if (response.chat_id && response.chat_id !== openChat.current) {
+        openChat.current = response.chat_id;
+        window.history.replaceState(null, "", `${pathname}?chat=${response.chat_id}`);
+      }
       setMessages((m) => [...m, { role: "assistant", content: response.answer, response }]);
     } catch (e) {
+      if (view.current !== sentFrom) return;
       setMessages((m) => [...m, { role: "assistant", content: (e as Error).message, error: true }]);
     } finally {
-      setBusy(false);
+      if (view.current === sentFrom) setBusy(false);
     }
   };
+
+  const show = (id: string | null) => {
+    const shown = ++view.current;
+    openChat.current = id;
+    setMessages([]);
+    setBusy(false);
+    setLoading(!!id);
+    if (!id) return;
+    api
+      .getChat(ds.id, id)
+      .then((chat) => {
+        if (view.current === shown) setMessages(chat.messages);
+      })
+      .catch((e: Error) => {
+        if (view.current !== shown) return;
+        if (e instanceof ApiError && e.status === 404) {
+          // It was deleted, so the next question starts a new chat
+          openChat.current = null;
+          window.history.replaceState(null, "", pathname);
+        }
+        setMessages([{ role: "assistant", content: e.message, error: true }]);
+      })
+      .finally(() => {
+        if (view.current === shown) setLoading(false);
+      });
+  };
+
+  const goTo = (id: string | null) => {
+    setShowChats(false);
+    if (id !== null && id === openChat.current) return;
+    show(id);
+    window.history.pushState(null, "", id ? `${pathname}?chat=${id}` : pathname);
+  };
+
+  const removeChat = async (chat: ChatSummary) => {
+    if (!confirm(`Delete the chat "${chat.title}"? This can't be undone.`)) return;
+    try {
+      await api.deleteChat(ds.id, chat.id);
+    } catch (e) {
+      setChatsError((e as Error).message);
+      return;
+    }
+    if (chat.id === openChat.current) {
+      show(null);
+      window.history.replaceState(null, "", pathname);
+    }
+    refreshChats();
+  };
+
+  useEffect(() => {
+    refreshChats();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ds.id]);
+
+  // Opened from a link, or with Back and Forward
+  useEffect(() => {
+    if (chatParam !== openChat.current) show(chatParam);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chatParam]);
 
   useEffect(() => {
     const q = searchParams.get("q");
@@ -193,20 +314,32 @@ function Chat() {
 
   return (
     <div className="mx-auto flex min-h-[calc(100dvh-8rem)] max-w-3xl flex-col">
-      <div className="flex items-center justify-between pb-4">
+      <div className="flex items-start justify-between gap-3 pb-4">
         <div>
           <h1 className="text-xl font-semibold tracking-tight">Ask AI</h1>
           <p className="mt-1 text-sm text-muted-foreground">Answers are computed from your data. Open the SQL under any answer to check it.</p>
         </div>
-        {messages.length > 0 && (
-          <Button variant="ghost" size="sm" onClick={() => setMessages([])} disabled={busy}>
-            <RotateCcw /> New chat
+        <div className="flex shrink-0 flex-wrap justify-end gap-1">
+          {(messages.length > 0 || loading) && (
+            <Button variant="ghost" size="sm" onClick={() => goTo(null)}>
+              <RotateCcw /> New chat
+            </Button>
+          )}
+          <Button variant="ghost" size="sm" onClick={() => setShowChats((v) => !v)} aria-expanded={showChats} aria-controls={showChats ? "past-chats" : undefined}>
+            <History /> Past chats{chats && chats.length > 0 ? ` (${chats.length})` : ""}
           </Button>
-        )}
+        </div>
       </div>
+      {showChats && <PastChats chats={chats} error={chatsError} current={chatParam} onOpen={goTo} onDelete={removeChat} />}
 
       <div className="flex flex-1 flex-col gap-6 py-2" aria-live="polite">
-        {messages.length === 0 && (
+        {loading && (
+          <div className="flex flex-col gap-4" aria-label="Loading chat">
+            <Skeleton className="ml-auto h-10 w-1/2" />
+            <Skeleton className="h-40" />
+          </div>
+        )}
+        {messages.length === 0 && !loading && (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 py-16 text-center">
             <div className="flex size-11 items-center justify-center rounded-xl bg-accent text-accent-foreground">
               <Sparkles className="size-5" aria-hidden />
@@ -258,7 +391,7 @@ function Chat() {
       </div>
 
       <div className="sticky bottom-0 flex flex-col gap-2 bg-gradient-to-t from-background via-background to-background/0 pb-4 pt-6">
-        {suggestions.length > 0 && !busy && (
+        {suggestions.length > 0 && !busy && !loading && (
           <div className="flex flex-wrap gap-1.5">
             {suggestions.slice(0, 4).map((s) => (
               <button key={s} type="button" onClick={() => send(s)}
@@ -292,7 +425,7 @@ function Chat() {
             placeholder="e.g. Which region had the highest sales last quarter?"
             className="max-h-40 min-h-9 flex-1 resize-none bg-transparent px-2 py-2 text-sm outline-none placeholder:text-muted-foreground"
           />
-          <Button type="submit" size="icon" disabled={!input.trim() || busy} aria-label="Send">
+          <Button type="submit" size="icon" disabled={!input.trim() || busy || loading} aria-label="Send">
             <ArrowUp />
           </Button>
         </form>

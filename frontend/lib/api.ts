@@ -277,6 +277,21 @@ export interface ChatResponse {
   explore?: ExploreSettings | null;
   followups: string[];
   forecast?: ForecastResult;
+  /** The saved chat this answer is in; null if it couldn't be saved. Not set on answers read back from a saved chat. */
+  chat_id?: string | null;
+}
+
+/** A saved Ask AI conversation. */
+export interface ChatSummary {
+  id: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+  questions: number;
+}
+
+export interface SavedChat extends ChatSummary {
+  messages: { role: "user" | "assistant"; content: string; response?: ChatResponse }[];
 }
 
 /** How to redraw a pinned chart: Explore settings, the query behind a chat chart, or forecast settings. */
@@ -434,7 +449,12 @@ export const api = {
     request<SegmentForecast>(`/api/datasets/${id}/forecast/segments`, json(body)),
   drivers: (id: string, body: { date_column: string; metric: string | null; agg: "sum" | "count"; grain?: Grain | null; filters?: Filters | null }) =>
     request<DriversResult>(`/api/datasets/${id}/drivers`, json(body)),
-  chat: (id: string, question: string, history: ChatTurn[]) => request<ChatResponse>(`/api/datasets/${id}/chat`, json({ question, history })),
+  /** Continues the saved chat `chatId`; without one, `history` gives the context and a new chat is saved. */
+  chat: (id: string, question: string, history: ChatTurn[], chatId?: string | null) =>
+    request<ChatResponse>(`/api/datasets/${id}/chat`, json({ question, history, chat_id: chatId ?? null })),
+  chats: (id: string) => request<{ chats: ChatSummary[] }>(`/api/datasets/${id}/chats`),
+  getChat: (id: string, chatId: string) => request<SavedChat>(`/api/datasets/${id}/chats/${chatId}`),
+  deleteChat: (id: string, chatId: string) => request<{ deleted: string }>(`/api/datasets/${id}/chats/${chatId}`, { method: "DELETE" }),
   regression: (id: string, target?: string | null) => request<RegressionResult>(`/api/datasets/${id}/regression`, json({ target: target || null })),
   train: (id: string, target?: string | null, exclude: string[] = []) =>
     request<TrainResult>(`/api/datasets/${id}/ml/train`, json({ target: target || null, exclude })),

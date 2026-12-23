@@ -11,6 +11,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 import analytics
+import chats
 import config
 import llm
 import store
@@ -31,6 +32,9 @@ class ChatTurn(BaseModel):
 
 class ChatRequest(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
+    # The saved chat this question continues; without it a new chat is started
+    chat_id: str | None = None
+    # Earlier turns, for callers that keep the conversation themselves. Ignored with chat_id, where the saved turns are used.
     history: list[ChatTurn] = []
 
 
@@ -296,9 +300,18 @@ def _empty(intent: str, answer: str, **extra) -> dict:
 def chat(dataset_id: str, req: ChatRequest):
     ds = store.get(dataset_id)
     question = mask_pii(req.question)
-    if is_vague(question, ds, bool(req.history)):
+    history = req.history
+    if req.chat_id:
+        saved = chats.load(dataset_id, req.chat_id)["messages"]
+        history = [ChatTurn(role=m["role"], content=m["content"], sql=m.get("response", {}).get("sql")) for m in saved[-6:]]
+    response = answer(ds, question, history)
+    return {**response, "chat_id": chats.append(dataset_id, req.chat_id, question, response)}
+
+
+def answer(ds: store.Dataset, question: str, history: list[ChatTurn]) -> dict:
+    if is_vague(question, ds, bool(history)):
         return _clarify(ds, question)
-    messages = [{"role": "system", "content": planner_system_prompt(ds)}, *_history_messages(req.history),
+    messages = [{"role": "system", "content": planner_system_prompt(ds)}, *_history_messages(history),
                 {"role": "user", "content": question}]
     try:
         plan = llm.complete_json(messages, model=config.SQL_MODEL, temperature=0)

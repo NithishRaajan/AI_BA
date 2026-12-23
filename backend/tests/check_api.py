@@ -286,6 +286,54 @@ check("chat sandbox blocks files", r.status_code == 200 and r.json()["intent"] =
 FAKE[:] = [llm.LLMUnavailable("no key")]
 check("chat AI offline -> 503", client.post(f"/api/datasets/{did}/chat", json={"question": "total sales"}).status_code == 503)
 
+# chat history: every answer is saved with its dataset; a saved chat reopens as it was and can be continued
+def ask(question, d=did, **body):
+    return client.post(f"/api/datasets/{d}/chat", json={"question": question, **body})
+def saved_chats(d=did):
+    return client.get(f"/api/datasets/{d}/chats").json()["chats"]
+n_before = len(saved_chats())
+FAKE[:] = [llm.LLMUnavailable("no key")]
+ask("total sales")
+check("failed questions aren't saved", n_before > 0 and len(saved_chats()) == n_before, n_before)
+first = ask("ist").json()
+FAKE[:] = [json.dumps({"intent": "query", "sql": "SELECT region, SUM(sales) AS total_sales FROM data GROUP BY 1 ORDER BY 2 DESC"}),
+           json.dumps({"answer": "North leads.", "chart": {"type": "bar", "x": "region", "y": ["total_sales"]}, "followups": ["a"]})]
+second = ask("Sales by region for bob@example.com", chat_id=first["chat_id"]).json()
+listed = saved_chats()
+check("chat continues in the same saved chat", second["chat_id"] == first["chat_id"] and len(listed) == n_before + 1 and listed[0]["id"] == first["chat_id"]
+      and listed[0]["questions"] == 2 and listed[0]["title"] == "Sales by region for [REDACTED_EMAIL]", listed[0])
+r = client.get(f"/api/datasets/{did}/chats/{first['chat_id']}"); msgs = r.json().get("messages", [])
+check("saved chat has the full answers", [m["role"] for m in msgs] == ["user", "assistant"] * 2 and msgs[0]["content"] == "ist"
+      and msgs[3]["response"] == {k: v for k, v in second.items() if k != "chat_id"} and msgs[3]["response"]["explore"], str(msgs)[-160:])
+FAKE[:] = [json.dumps({"intent": "chat", "reply": "Because."})]
+ask("why", chat_id=first["chat_id"], history=[{"role": "user", "content": "not this"}])
+sent = " ".join(m["content"] for m in CALLS[-1][1:])
+check("follow-up uses the saved turns", "North leads." in sent and "SUM(sales)" in sent and "not this" not in sent, sent)
+import chats
+bad_ids = [client.get(f"/api/datasets/{did}/chats/{c}").status_code for c in ("0" * 12, "..%5C..%5Cx", "nope")]
+check("unknown chat -> 404", set(bad_ids) == {404} and ask("sales", chat_id="0" * 12).status_code == 404
+      and client.get("/api/datasets/000000000000/chats").status_code == 404, bad_ids)
+check("saved chats aren't listed as datasets", all(len(d["id"]) == 12 for d in client.get("/api/datasets").json()))
+r = client.post("/api/datasets", files={"file": ("chatty.csv", "region,amount\n" + "\n".join(f"{'NS'[i % 2]},{i % 7 + 0.5}" for i in range(40)), "text/csv")})
+cid = r.json()["id"]
+check("chats belong to one dataset", saved_chats(cid) == [] and client.get(f"/api/datasets/{cid}/chats/{first['chat_id']}").status_code == 404)
+FAKE[:] = [json.dumps({"intent": "query", "sql": "SELECT region, SUM(amount) AS total FROM data GROUP BY 1"}),
+           json.dumps({"answer": "S.", "chart": {"type": "bar", "x": "region", "y": ["total"]}})]
+j = ask("amount by region", cid).json()
+client.patch(f"/api/datasets/{cid}/columns/amount", json={"name": "cost"})
+m = client.get(f"/api/datasets/{cid}/chats/{j['chat_id']}").json()["messages"][1]["response"]
+check("renamed column: answer kept, Explore link dropped", j["explore"] and m["explore"] is None and m["data"] == j["data"], m)
+chats.MAX_CHATS = 3
+ids = [ask("??", cid).json()["chat_id"] for _ in range(3)]
+check("oldest chats are removed over the limit", [c["id"] for c in saved_chats(cid)] == ids[::-1], saved_chats(cid))
+r = client.delete(f"/api/datasets/{cid}/chats/{ids[0]}")
+check("delete a chat", r.status_code == 200 and [c["id"] for c in saved_chats(cid)] == [ids[2], ids[1]]
+      and client.delete(f"/api/datasets/{cid}/chats/{ids[0]}").status_code == 404)
+check("a chat deleted mid-answer stays deleted", chats.append(cid, ids[0], "q", {"intent": "chat", "answer": "a"}) is None and len(saved_chats(cid)) == 2)
+client.delete(f"/api/datasets/{cid}")
+check("deleting a dataset deletes its chats", not os.path.exists(os.path.join(os.environ["DATA_DIR"], "chats", cid))
+      and chats.append(cid, None, "q", {"intent": "chat", "answer": "a"}) is None)
+
 # regression + AutoML
 r = client.post(f"/api/datasets/{did}/regression", json={}); j = r.json()
 check("regression", r.status_code == 200 and j["target"] == "sales" and j["effects"], f"R2={j.get('final', {}) and j['final']['r_squared']:.3f} top={j['effects'][0]['feature'] if j.get('effects') else None}" if r.status_code == 200 else r.text)
