@@ -1,13 +1,19 @@
 # backend/chatbot.py
 # "Ask your data": multi-turn chat that plans with an LLM, runs read-only SQL in a sandbox,
 # routes forecast questions to the real forecasting engine, and answers only from results.
+import json
+import queue
 import re
+import threading
+import traceback
+from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
 from typing import Literal
 
 import duckdb
 import pandas as pd
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 import analytics
@@ -22,6 +28,9 @@ router = APIRouter()
 
 TABLE = "data"
 MAX_ROWS_RETURNED = 500
+
+# Receives (event, data) while an answer is written: "text" adds to the answer, "reset" withdraws it to start over
+Emit = Callable[[str, dict], None]
 
 
 class ChatTurn(BaseModel):
@@ -224,7 +233,7 @@ def result_facts(result: pd.DataFrame) -> dict:
     return json_safe(facts)
 
 
-def _forecast_answer(question: str, fc: dict) -> str:
+def _forecast_answer(question: str, fc: dict, emit: Emit | None = None) -> str:
     s = fc["summary"]
     first, last = fc["forecast"][0], fc["forecast"][-1]
     facts = (f"Forecast of {fc['series_label']} per {fc['grain']} for {fc['horizon']} periods using {fc['method']}. "
@@ -238,6 +247,7 @@ def _forecast_answer(question: str, fc: dict) -> str:
         f'The user asked: "{question}". Explain this forecast in 2-3 plain sentences for a business user, '
         f"using only these facts: {facts}",
         fallback=None,
+        on_text=(lambda text: emit("text", {"text": text})) if emit else None,
     )
     return text or facts
 
@@ -295,20 +305,55 @@ def _empty(intent: str, answer: str, **extra) -> dict:
             "chart": {"type": "none"}, "followups": [], **extra}
 
 
-# ---------------------------------------------------------------- endpoint
-@router.post("/api/datasets/{dataset_id}/chat")
-def chat(dataset_id: str, req: ChatRequest):
+# ---------------------------------------------------------------- endpoints
+def _prepare(dataset_id: str, req: ChatRequest) -> tuple[store.Dataset, str, list[ChatTurn]]:
     ds = store.get(dataset_id)
     question = mask_pii(req.question)
     history = req.history
     if req.chat_id:
         saved = chats.load(dataset_id, req.chat_id)["messages"]
         history = [ChatTurn(role=m["role"], content=m["content"], sql=m.get("response", {}).get("sql")) for m in saved[-6:]]
-    response = answer(ds, question, history)
-    return {**response, "chat_id": chats.append(dataset_id, req.chat_id, question, response)}
+    return ds, question, history
 
 
-def answer(ds: store.Dataset, question: str, history: list[ChatTurn]) -> dict:
+def _answer_and_save(ds: store.Dataset, chat_id: str | None, question: str, history: list[ChatTurn], emit: Emit | None = None) -> dict:
+    response = answer(ds, question, history, emit)
+    return {**response, "chat_id": chats.append(ds.id, chat_id, question, response)}
+
+
+@router.post("/api/datasets/{dataset_id}/chat")
+def chat(dataset_id: str, req: ChatRequest):
+    ds, question, history = _prepare(dataset_id, req)
+    return _answer_and_save(ds, req.chat_id, question, history)
+
+
+@router.post("/api/datasets/{dataset_id}/chat/stream")
+def chat_stream(dataset_id: str, req: ChatRequest):
+    """The same answer as Server-Sent Events: "text" / "reset" while it is written, then "done" (the full response) or "error"."""
+    ds, question, history = _prepare(dataset_id, req)  # an unknown dataset or chat is still a plain 404
+    events: queue.Queue[tuple[str, dict]] = queue.Queue()
+
+    def work():
+        try:
+            events.put(("done", _answer_and_save(ds, req.chat_id, question, history, lambda event, data: events.put((event, data)))))
+        except HTTPException as e:
+            events.put(("error", {"detail": e.detail, "status": e.status_code}))
+        except Exception:
+            traceback.print_exc()
+            events.put(("error", {"detail": "Something went wrong while answering. Please try again.", "status": 500}))
+
+    def send() -> Iterator[str]:
+        event = ""
+        while event not in ("done", "error"):
+            event, data = events.get()
+            yield f"event: {event}\ndata: {json.dumps(json_safe(data))}\n\n"
+
+    # In its own thread, so the answer is finished and saved even if the page is closed meanwhile
+    threading.Thread(target=work, daemon=True).start()
+    return StreamingResponse(send(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+def answer(ds: store.Dataset, question: str, history: list[ChatTurn], emit: Emit | None = None) -> dict:
     if is_vague(question, ds, bool(history)):
         return _clarify(ds, question)
     messages = [{"role": "system", "content": planner_system_prompt(ds)}, *_history_messages(history),
@@ -343,7 +388,7 @@ def answer(ds: store.Dataset, question: str, history: list[ChatTurn]) -> dict:
         except HTTPException as e:
             return _empty("forecast", f"I couldn't build that forecast: {e.detail}")
         return json_safe({
-            **_empty("forecast", _forecast_answer(question, fc)),
+            **_empty("forecast", _forecast_answer(question, fc, emit)),
             "forecast": fc,
             "row_count": len(fc["rows"]),
             "chart": {"type": "forecast"},
@@ -373,11 +418,15 @@ def answer(ds: store.Dataset, question: str, history: list[ChatTurn]) -> dict:
                 "sql": sql, "error": error}
 
     rows = records(result.head(MAX_ROWS_RETURNED))
+    prompt = [{"role": "user", "content": NARRATOR_PROMPT.format(
+        question=question, row_count=len(result), sql=sql, columns=list(result.columns),
+        facts=result_facts(result.reset_index(drop=True)), sample=rows[:30])}]
     try:
-        narration = llm.complete_json([{"role": "user", "content": NARRATOR_PROMPT.format(
-            question=question, row_count=len(result), sql=sql, columns=list(result.columns),
-            facts=result_facts(result.reset_index(drop=True)), sample=rows[:30])}],
-            model=config.FAST_MODEL, temperature=0.2)
+        if emit:
+            narration = llm.stream_json(prompt, "answer", lambda text: emit("text", {"text": text}), lambda: emit("reset", {}),
+                                        model=config.FAST_MODEL, temperature=0.2)
+        else:
+            narration = llm.complete_json(prompt, model=config.FAST_MODEL, temperature=0.2)
     except llm.LLMUnavailable:
         narration = {}
 

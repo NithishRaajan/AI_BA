@@ -145,6 +145,16 @@ function AnswerVisual({ r }: { r: ChatResponse }) {
   );
 }
 
+function AnswerText({ text, error }: { text: string; error?: boolean }) {
+  return (
+    <div className={cn("answer max-w-[95%] text-sm leading-relaxed", error && "text-down")}>
+      {text.split(/\n\n+/).map((para, i) => (
+        <p key={i}>{para}</p>
+      ))}
+    </div>
+  );
+}
+
 function PastChats({ chats, error, current, onOpen, onDelete }: {
   chats: ChatSummary[] | null;
   error: string | null;
@@ -192,6 +202,8 @@ function Chat() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
+  // The answer being written, as far as it has arrived
+  const [draft, setDraft] = useState("");
   const bottomRef = useRef<HTMLDivElement>(null);
   const sentInitial = useRef(false);
   const openChat = useRef<string | null>(null);
@@ -219,7 +231,9 @@ function Chat() {
     setInput("");
     setBusy(true);
     try {
-      const response = await api.chat(ds.id, question, history, openChat.current);
+      const response = await api.chat(ds.id, question, history, openChat.current, (text) => {
+        if (view.current === sentFrom) setDraft(text);
+      });
       refreshChats();
       if (view.current !== sentFrom) return; // it's in Past chats
       if (response.chat_id && response.chat_id !== openChat.current) {
@@ -231,7 +245,10 @@ function Chat() {
       if (view.current !== sentFrom) return;
       setMessages((m) => [...m, { role: "assistant", content: (e as Error).message, error: true }]);
     } finally {
-      if (view.current === sentFrom) setBusy(false);
+      if (view.current === sentFrom) {
+        setBusy(false);
+        setDraft("");
+      }
     }
   };
 
@@ -240,6 +257,7 @@ function Chat() {
     openChat.current = id;
     setMessages([]);
     setBusy(false);
+    setDraft("");
     setLoading(!!id);
     if (!id) return;
     api
@@ -308,6 +326,12 @@ function Chat() {
     if (messages.length) window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "smooth" });
   }, [messages, busy]);
 
+  useEffect(() => {
+    // Keep up with the answer as it grows, unless the reader has scrolled up
+    const page = document.documentElement;
+    if (draft && page.scrollHeight - window.scrollY - window.innerHeight < 120) window.scrollTo({ top: page.scrollHeight });
+  }, [draft]);
+
   const lastResponse = [...messages].reverse().find((m) => m.response)?.response;
   const lastFollowups = lastResponse && lastResponse.intent !== "clarify" ? lastResponse.followups : [];
   const suggestions = messages.length === 0 ? ds.profile.suggested_questions : lastFollowups;
@@ -332,7 +356,7 @@ function Chat() {
       </div>
       {showChats && <PastChats chats={chats} error={chatsError} current={chatParam} onOpen={goTo} onDelete={removeChat} />}
 
-      <div className="flex flex-1 flex-col gap-6 py-2" aria-live="polite">
+      <div className="flex flex-1 flex-col gap-6 py-2" aria-live="polite" aria-busy={busy}>
         {loading && (
           <div className="flex flex-col gap-4" aria-label="Loading chat">
             <Skeleton className="ml-auto h-10 w-1/2" />
@@ -357,11 +381,7 @@ function Chat() {
             </div>
           ) : (
             <div key={i} className="flex flex-col gap-3">
-              <div className={cn("answer max-w-[95%] text-sm leading-relaxed", m.error && "text-down")}>
-                {m.content.split(/\n\n+/).map((para, j) => (
-                  <p key={j}>{para}</p>
-                ))}
-              </div>
+              <AnswerText text={m.content} error={m.error} />
               {m.response?.intent === "clarify" ? (
                 <ul className="flex flex-col gap-1.5" aria-label="Suggested questions">
                   {m.response.followups.map((s) => (
@@ -380,6 +400,7 @@ function Chat() {
             </div>
           )
         )}
+        {busy && draft && <AnswerText text={draft} />}
         {busy && (
           <div className="flex items-center gap-1 text-muted-foreground" aria-label="Thinking">
             <span className="typing-dot size-1.5 rounded-full bg-current" />

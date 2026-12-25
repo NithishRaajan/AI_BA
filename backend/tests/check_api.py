@@ -20,7 +20,16 @@ def fake_complete(messages, model=None, temperature=0.2, json_mode=False):
             raise r
         return r
     return '{}' if json_mode else "Narrative."
-llm.complete = fake_complete
+real_stream = llm.stream
+def fake_stream(messages, model=None, temperature=0.2):
+    """The next queued reply in 3-character pieces; a (text, exception) reply breaks off after the text."""
+    r = fake_complete(messages)
+    text, error = r if isinstance(r, tuple) else (r, None)
+    for i in range(0, len(text), 3):
+        yield text[i:i + 3]
+    if error:
+        raise error
+llm.complete, llm.stream = fake_complete, fake_stream
 
 import main
 from fastapi.testclient import TestClient
@@ -285,6 +294,46 @@ r = client.post(f"/api/datasets/{did}/chat", json={"question": "show the readme 
 check("chat sandbox blocks files", r.status_code == 200 and r.json()["intent"] == "query" and r.json()["data"] == [] and "Asyst" not in r.text)
 FAKE[:] = [llm.LLMUnavailable("no key")]
 check("chat AI offline -> 503", client.post(f"/api/datasets/{did}/chat", json={"question": "total sales"}).status_code == 503)
+
+# chat streaming: the answer text arrives in pieces (Server-Sent Events), then the full response
+def stream(question, **body):
+    r = client.post(f"/api/datasets/{did}/chat/stream", json={"question": question, **body})
+    events = [(b.split("\n")[0].removeprefix("event: "), json.loads(b.split("\n")[1].removeprefix("data: "))) for b in r.text.strip().split("\n\n")]
+    return r, events, "".join(d["text"] for e, d in events if e == "text")
+by_region = json.dumps({"intent": "query", "sql": "SELECT region, SUM(sales) AS total_sales FROM data GROUP BY 1 ORDER BY 2 DESC"})
+said = 'North leads "all" regions.\n\nIt made 5 \u20ac more \U0001f600 than C:\\temp.'
+narrated = json.dumps({"answer": said, "chart": {"type": "bar", "x": "region", "y": ["total_sales"]}, "followups": ["a"]})
+FAKE[:] = [by_region, narrated]
+r, events, text = stream("sales by region"); done = events[-1][1]
+check("stream: text in pieces, then the answer", r.headers["content-type"].startswith("text/event-stream") and text == said and len(events) > 10
+      and events[-1][0] == "done" and done["answer"] == said and done["chart"]["type"] == "bar" and len(done["data"]) == 4, events[:3])
+FAKE[:] = [by_region, narrated]
+plain = client.post(f"/api/datasets/{did}/chat", json={"question": "sales by region"}).json()
+check("stream: same response as without streaming", {**plain, "chat_id": 0} == {**done, "chat_id": 0})
+saved = client.get(f"/api/datasets/{did}/chats/{done['chat_id']}").json()["messages"]
+check("stream: answer is saved", [m["content"] for m in saved] == ["sales by region", said])
+FAKE[:] = [by_region, '{"answer": "Half an ans" + x}', narrated]
+_, events, _ = stream("sales by region"); kinds = [e for e, _ in events]
+check("stream: unusable JSON is withdrawn and redone", kinds.count("reset") == 1 and "text" in kinds[:kinds.index("reset")] and events[-1][1]["answer"] == said, kinds)
+FAKE[:] = [by_region, ('{"answer": "North le', llm.LLMUnavailable("connection lost"))]
+_, events, text = stream("sales by region")
+check("stream: AI lost half-way still gives the result", text == "North le" and events[-1][0] == "done" and events[-1][1]["answer"] == "The query returned 4 rows."
+      and len(events[-1][1]["data"]) == 4, events[-1])
+FAKE[:] = [json.dumps({"intent": "forecast", "forecast": {"metric": "sales", "agg": "sum", "date_column": "order_date", "grain": "month", "horizon": 3}}), "Sales will grow."]
+_, events, text = stream("forecast sales")
+check("stream: forecast", text == "Sales will grow." == events[-1][1]["answer"] and events[-1][1]["chart"]["type"] == "forecast", text)
+FAKE[:] = [llm.LLMUnavailable("no key")]
+r, events, _ = stream("total sales")
+check("stream: AI offline -> error event", len(events) == 1 and events[0][0] == "error" and events[0][1]["status"] == 503 and "AI" in events[0][1]["detail"], events)
+check("stream: unknown chat -> 404", client.post(f"/api/datasets/{did}/chat/stream", json={"question": "x", "chat_id": "0" * 12}).status_code == 404)
+partials = [llm.partial_string(narrated[:i], "answer") for i in range(len(narrated) + 1)]
+check("stream: text only ever grows", all(b.startswith(a) for a, b in zip(partials, partials[1:])) and partials[-1] == said)
+def chunk(*content):
+    return types.SimpleNamespace(choices=[types.SimpleNamespace(delta=types.SimpleNamespace(content=c)) for c in content])
+create = lambda **kw: iter([chunk(None), chunk("Hel"), chunk(), chunk("lo")]) if kw["stream"] else None
+real_client, llm._client = llm._client, lambda: types.SimpleNamespace(chat=types.SimpleNamespace(completions=types.SimpleNamespace(create=create)))
+check("stream: provider chunks are read", list(real_stream([])) == ["Hel", "lo"])
+llm._client = real_client
 
 # chat history: every answer is saved with its dataset; a saved chat reopens as it was and can be continued
 def ask(question, d=did, **body):

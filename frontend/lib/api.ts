@@ -376,20 +376,54 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+async function send(path: string, init?: RequestInit): Promise<Response> {
   let res: Response;
   try {
     res = await fetch(`${API_URL}${path}`, init);
   } catch {
     throw new ApiError(`Can't reach the analysis server at ${API_URL}. Is the backend running?`, 0);
   }
-  const body = await res.json().catch(() => null);
   if (!res.ok) {
+    const body = await res.json().catch(() => null);
     const detail = body?.detail;
     const message = typeof detail === "string" ? detail : Array.isArray(detail) ? detail.map((d) => d.msg).join(", ") : `Request failed (${res.status})`;
     throw new ApiError(message, res.status);
   }
-  return body as T;
+  return res;
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await send(path, init);
+  return (await res.json().catch(() => null)) as T;
+}
+
+/** Reads a chat answer sent as Server-Sent Events. `onText` gets all the text written so far. */
+async function readAnswer(res: Response, onText: (text: string) => void): Promise<ChatResponse> {
+  const lost = () => new ApiError("The connection was lost before the answer was complete. If it was finished, you'll find it in Past chats.", 0);
+  if (!res.body) throw lost();
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let text = "";
+  while (true) {
+    const { done, value } = await reader.read().catch(() => {
+      throw lost();
+    });
+    if (done) throw lost();
+    buffer += decoder.decode(value, { stream: true });
+    const blocks = buffer.split("\n\n");
+    buffer = blocks.pop() ?? "";
+    for (const block of blocks) {
+      const lines = block.split("\n");
+      const event = lines.find((l) => l.startsWith("event: "))?.slice(7);
+      const data = JSON.parse(lines.find((l) => l.startsWith("data: "))?.slice(6) ?? "{}");
+      if (event === "done") return data as ChatResponse;
+      if (event === "error") throw new ApiError(data.detail, data.status);
+      if (event === "text") text += data.text;
+      if (event === "reset") text = "";
+    }
+    onText(text);
+  }
 }
 
 const json = (body: unknown): RequestInit => ({
@@ -449,9 +483,12 @@ export const api = {
     request<SegmentForecast>(`/api/datasets/${id}/forecast/segments`, json(body)),
   drivers: (id: string, body: { date_column: string; metric: string | null; agg: "sum" | "count"; grain?: Grain | null; filters?: Filters | null }) =>
     request<DriversResult>(`/api/datasets/${id}/drivers`, json(body)),
-  /** Continues the saved chat `chatId`; without one, `history` gives the context and a new chat is saved. */
-  chat: (id: string, question: string, history: ChatTurn[], chatId?: string | null) =>
-    request<ChatResponse>(`/api/datasets/${id}/chat`, json({ question, history, chat_id: chatId ?? null })),
+  /**
+   * Continues the saved chat `chatId`; without one, `history` gives the context and a new chat is saved.
+   * `onText` gets the answer so far while it is written.
+   */
+  chat: async (id: string, question: string, history: ChatTurn[], chatId: string | null, onText: (text: string) => void) =>
+    readAnswer(await send(`/api/datasets/${id}/chat/stream`, json({ question, history, chat_id: chatId })), onText),
   chats: (id: string) => request<{ chats: ChatSummary[] }>(`/api/datasets/${id}/chats`),
   getChat: (id: string, chatId: string) => request<SavedChat>(`/api/datasets/${id}/chats/${chatId}`),
   deleteChat: (id: string, chatId: string) => request<{ deleted: string }>(`/api/datasets/${id}/chats/${chatId}`, { method: "DELETE" }),

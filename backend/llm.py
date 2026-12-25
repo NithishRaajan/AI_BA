@@ -1,6 +1,8 @@
 # backend/llm.py
 # Thin wrapper around the Groq chat API so the rest of the code never touches the SDK directly.
 import json
+import re
+from collections.abc import Callable, Iterator
 
 from groq import Groq
 
@@ -33,6 +35,24 @@ def complete(messages: list, model: str | None = None, temperature: float = 0.2,
     except LLMUnavailable:
         raise
     except Exception as e:  # network / auth / rate limit
+        raise LLMUnavailable(str(e)) from e
+
+
+def stream(messages: list, model: str | None = None, temperature: float = 0.2) -> Iterator[str]:
+    """Like `complete`, but yields the text piece by piece as the model writes it."""
+    try:
+        chunks = _client().chat.completions.create(
+            messages=messages,
+            model=model or config.FAST_MODEL,
+            temperature=temperature,
+            stream=True,
+        )
+        for chunk in chunks:
+            if chunk.choices and chunk.choices[0].delta.content:
+                yield chunk.choices[0].delta.content
+    except LLMUnavailable:
+        raise
+    except Exception as e:  # can also happen half-way through
         raise LLMUnavailable(str(e)) from e
 
 
@@ -80,10 +100,51 @@ def complete_json(messages: list, model: str | None = None, temperature: float =
     return data
 
 
-def ask(prompt: str, model: str | None = None, temperature: float = 0.3, fallback: str | None = None) -> str | None:
-    """Single-prompt helper that returns `fallback` instead of raising."""
+def partial_string(text: str, field: str) -> str:
+    """The value of a string field in JSON that is still being written, as far as it has arrived."""
+    # Only complete escapes match, so a value cut off inside \n or \u00e9 stops just before it
+    match = re.search(rf'"{re.escape(field)}"\s*:\s*"((?:[^"\\]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{{4}})*)', text)
+    if not match:
+        return ""
+    value = json.loads(f'"{match.group(1)}"', strict=False)
+    # First half of an emoji written as two \u escapes: wait for the second
+    return value[:-1] if value and "\ud800" <= value[-1] <= "\udbff" else value
+
+
+def stream_json(messages: list, field: str, on_text: Callable[[str], None], on_reset: Callable[[], None],
+                model: str | None = None, temperature: float = 0.1) -> dict:
+    """JSON reply that passes on the text of one string field while it is written.
+
+    Server-side JSON validation is not requested, because it can't be relied on together with streaming. If the reply
+    turns out not to be usable JSON, `on_reset` withdraws the text sent so far and `complete_json` answers instead.
+    """
+    text, sent = "", 0
+    for piece in stream(messages, model=model, temperature=temperature):
+        text += piece
+        value = partial_string(text, field)
+        if len(value) > sent:
+            on_text(value[sent:])
+            sent = len(value)
+    data = _parse_object(text)
+    if data is not None:
+        return data
+    if sent:
+        on_reset()
+    return complete_json(messages, model=model, temperature=temperature)
+
+
+def ask(prompt: str, model: str | None = None, temperature: float = 0.3, fallback: str | None = None,
+        on_text: Callable[[str], None] | None = None) -> str | None:
+    """Single-prompt helper that returns `fallback` instead of raising. `on_text` gets the text while it is written."""
     prompt += "\n\nWrite plain text for a business reader: no Markdown, no LaTeX, no bullet symbols."
+    messages = [{"role": "user", "content": prompt}]
     try:
-        return complete([{"role": "user", "content": prompt}], model=model, temperature=temperature)
+        if on_text is None:
+            return complete(messages, model=model, temperature=temperature)
+        text = ""
+        for piece in stream(messages, model=model, temperature=temperature):
+            text += piece
+            on_text(piece)
+        return text.strip()
     except LLMUnavailable:
         return fallback
