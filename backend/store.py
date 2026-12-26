@@ -35,6 +35,8 @@ class Dataset:
     metrics: list = field(default_factory=list)
     # Charts pinned to the Overview (see pins.py), oldest first
     pins: list = field(default_factory=list)
+    # Overview texts in other languages than English (see main.localized): {language: {"made_from", "insights", "insight"}}
+    texts: dict = field(default_factory=dict)
     # Trained AutoML state (not persisted)
     ml: dict = field(default_factory=dict)
 
@@ -102,6 +104,7 @@ def save(ds: Dataset, rows: bool = True) -> None:
             "fixes": ds.fixes,
             "metrics": ds.metrics,
             "pins": ds.pins,
+            "texts": ds.texts,
         }), f)
     with _lock:
         _cache[ds.id] = ds
@@ -133,6 +136,7 @@ def get(dataset_id: str) -> Dataset:
         fixes=meta.get("fixes", []),
         metrics=meta.get("metrics", []),
         pins=meta.get("pins", []),
+        texts=meta.get("texts", {}),
     )
     with _lock:
         _cache[dataset_id] = ds

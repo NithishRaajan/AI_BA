@@ -23,6 +23,8 @@ import llm
 import store
 from data_utils import is_numeric, json_safe, records
 from explore_link import explore_settings
+from language import Lang, instruction, say
+from profiling import suggest_questions
 
 router = APIRouter()
 
@@ -115,7 +117,7 @@ def schema_text(ds: store.Dataset) -> str:
     return "\n".join(lines)
 
 
-def planner_system_prompt(ds: store.Dataset) -> str:
+def planner_system_prompt(ds: store.Dataset, lang: str = "en") -> str:
     roles = ds.profile.get("roles", {})
     now_utc = datetime.now(timezone.utc)
     now_local = datetime.now().astimezone()
@@ -147,7 +149,7 @@ Rules:
 - Text comparisons on category values should be case-insensitive (ILIKE or lower()).
 - Always alias aggregates with readable snake_case names (e.g. total_sales).
 - Limit row-level listings to 100 rows. Never invent columns.
-- Follow-up questions refer to the previous turns (e.g. "now only for East")."""
+- Follow-up questions refer to the previous turns (e.g. "now only for East").{instruction(lang, '"reply" and "suggestions" (nothing else in the JSON)')}"""
 
 
 NARRATOR_PROMPT = """You are a concise business analyst. The user asked: "{question}"
@@ -233,7 +235,7 @@ def result_facts(result: pd.DataFrame) -> dict:
     return json_safe(facts)
 
 
-def _forecast_answer(question: str, fc: dict, emit: Emit | None = None) -> str:
+def _forecast_answer(question: str, fc: dict, emit: Emit | None = None, lang: str = "en") -> str:
     s = fc["summary"]
     first, last = fc["forecast"][0], fc["forecast"][-1]
     facts = (f"Forecast of {fc['series_label']} per {fc['grain']} for {fc['horizon']} periods using {fc['method']}. "
@@ -248,6 +250,7 @@ def _forecast_answer(question: str, fc: dict, emit: Emit | None = None) -> str:
         f"using only these facts: {facts}",
         fallback=None,
         on_text=(lambda text: emit("text", {"text": text})) if emit else None,
+        lang=lang,
     )
     return text or facts
 
@@ -287,16 +290,22 @@ def is_vague(question: str, ds: store.Dataset, has_history: bool) -> bool:
     return word not in known
 
 
-def _clarify(ds: store.Dataset, question: str, reply: str | None = None, suggestions=None) -> dict:
+def _suggested(ds: store.Dataset, lang: str) -> list:
+    if lang == "en":
+        return ds.profile.get("suggested_questions", [])
+    roles = ds.profile.get("roles", {})
+    return suggest_questions(roles.get("default_metric"), roles.get("dimensions", []), roles.get("dates", []), lang)
+
+
+def _clarify(ds: store.Dataset, question: str, reply: str | None = None, suggestions=None, lang: str = "en") -> dict:
     picked = [s.strip() for s in (suggestions or []) if isinstance(s, str) and s.strip()]
-    for s in ds.profile.get("suggested_questions", []):
+    for s in _suggested(ds, lang):
         if len(picked) >= 3:
             break
         if s not in picked:
             picked.append(s)
     text = (reply or "").strip() if isinstance(reply, str) else ""
-    text = text or (f"I'm not sure what you mean by \"{question.strip()[:60]}\". "
-                    "What would you like to know about this data? For example:")
+    text = text or say(lang, "clarify", question=question.strip()[:60])
     return _empty("clarify", text, followups=picked[:3])
 
 
@@ -316,26 +325,27 @@ def _prepare(dataset_id: str, req: ChatRequest) -> tuple[store.Dataset, str, lis
     return ds, question, history
 
 
-def _answer_and_save(ds: store.Dataset, chat_id: str | None, question: str, history: list[ChatTurn], emit: Emit | None = None) -> dict:
-    response = answer(ds, question, history, emit)
+def _answer_and_save(ds: store.Dataset, chat_id: str | None, question: str, history: list[ChatTurn], emit: Emit | None = None,
+                     lang: str = "en") -> dict:
+    response = answer(ds, question, history, emit, lang)
     return {**response, "chat_id": chats.append(ds.id, chat_id, question, response)}
 
 
 @router.post("/api/datasets/{dataset_id}/chat")
-def chat(dataset_id: str, req: ChatRequest):
+def chat(dataset_id: str, req: ChatRequest, lang: Lang):
     ds, question, history = _prepare(dataset_id, req)
-    return _answer_and_save(ds, req.chat_id, question, history)
+    return _answer_and_save(ds, req.chat_id, question, history, lang=lang)
 
 
 @router.post("/api/datasets/{dataset_id}/chat/stream")
-def chat_stream(dataset_id: str, req: ChatRequest):
+def chat_stream(dataset_id: str, req: ChatRequest, lang: Lang):
     """The same answer as Server-Sent Events: "text" / "reset" while it is written, then "done" (the full response) or "error"."""
     ds, question, history = _prepare(dataset_id, req)  # an unknown dataset or chat is still a plain 404
     events: queue.Queue[tuple[str, dict]] = queue.Queue()
 
     def work():
         try:
-            events.put(("done", _answer_and_save(ds, req.chat_id, question, history, lambda event, data: events.put((event, data)))))
+            events.put(("done", _answer_and_save(ds, req.chat_id, question, history, lambda event, data: events.put((event, data)), lang)))
         except HTTPException as e:
             events.put(("error", {"detail": e.detail, "status": e.status_code}))
         except Exception:
@@ -353,15 +363,15 @@ def chat_stream(dataset_id: str, req: ChatRequest):
     return StreamingResponse(send(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
-def answer(ds: store.Dataset, question: str, history: list[ChatTurn], emit: Emit | None = None) -> dict:
+def answer(ds: store.Dataset, question: str, history: list[ChatTurn], emit: Emit | None = None, lang: str = "en") -> dict:
     if is_vague(question, ds, bool(history)):
-        return _clarify(ds, question)
-    messages = [{"role": "system", "content": planner_system_prompt(ds)}, *_history_messages(history),
+        return _clarify(ds, question, lang=lang)
+    messages = [{"role": "system", "content": planner_system_prompt(ds, lang)}, *_history_messages(history),
                 {"role": "user", "content": question}]
     try:
         plan = llm.complete_json(messages, model=config.SQL_MODEL, temperature=0)
     except llm.BadModelOutput:
-        return _empty("chat", "Sorry, I couldn't work that one out. Try rephrasing the question.")
+        return _empty("chat", say(lang, "not_understood"))
     except llm.LLMUnavailable as e:
         print(f"LLM error: {e}")
         raise HTTPException(status_code=503, detail=_friendly_error(str(e)))
@@ -369,31 +379,33 @@ def answer(ds: store.Dataset, question: str, history: list[ChatTurn], emit: Emit
     intent = plan.get("intent", "query")
 
     if intent == "clarify":
-        return _clarify(ds, question, plan.get("reply"), plan.get("suggestions"))
+        return _clarify(ds, question, plan.get("reply"), plan.get("suggestions"), lang)
 
     if intent == "chat":
-        return _empty("chat", plan.get("reply") or "Ask me anything about this dataset.",
-                      followups=ds.profile.get("suggested_questions", [])[:3])
+        return _empty("chat", plan.get("reply") or say(lang, "ask_me"),
+                      followups=_suggested(ds, lang)[:3])
 
     if intent == "forecast":
         spec = plan.get("forecast") or {}
         dates = ds.date_columns
         date_col = spec.get("date_column") if spec.get("date_column") in dates else (dates[0] if dates else None)
         if not date_col:
-            return _empty("forecast", "This dataset has no date column, so I can't build a time-series forecast.")
+            return _empty("forecast", say(lang, "no_dates"))
         metric = spec.get("metric") if spec.get("metric") in ds.df.columns else ds.profile.get("roles", {}).get("default_metric")
         agg = spec.get("agg") if spec.get("agg") in ("sum", "mean", "count") else "sum"
         try:
             fc = analytics.forecast(ds.df, ds.date_columns, date_col, metric, agg, spec.get("horizon"), spec.get("grain"))
         except HTTPException as e:
-            return _empty("forecast", f"I couldn't build that forecast: {e.detail}")
+            return _empty("forecast", say(lang, "no_forecast", reason=e.detail))
+        metric_name = (fc["metric"] or "").replace("_", " ")
+        label = say(lang, "total", metric=metric_name) if metric_name and agg == "sum" else fc["series_label"]
         return json_safe({
-            **_empty("forecast", _forecast_answer(question, fc, emit)),
+            **_empty("forecast", _forecast_answer(question, fc, emit, lang)),
             "forecast": fc,
             "row_count": len(fc["rows"]),
             "chart": {"type": "forecast"},
-            "followups": [f"Why did {fc['series_label'].lower()} change last {fc['grain']}?",
-                          f"Show {fc['series_label'].lower()} by {fc['grain']}"],
+            "followups": [say(lang, "ask_why", label=label.lower(), grain=fc["grain"]),
+                          say(lang, "ask_series", label=label.lower(), grain=fc["grain"])],
         })
 
     # intent == "query": run SQL, give the model one chance to fix its own error
@@ -414,13 +426,13 @@ def answer(ds: store.Dataset, question: str, history: list[ChatTurn], emit: Emit
                 except llm.LLMUnavailable:
                     break
     if result is None:
-        return {**_empty("query", "I couldn't build a working query for that question. Try rephrasing it or name the columns you're interested in."),
+        return {**_empty("query", say(lang, "no_query")),
                 "sql": sql, "error": error}
 
     rows = records(result.head(MAX_ROWS_RETURNED))
     prompt = [{"role": "user", "content": NARRATOR_PROMPT.format(
         question=question, row_count=len(result), sql=sql, columns=list(result.columns),
-        facts=result_facts(result.reset_index(drop=True)), sample=rows[:30])}]
+        facts=result_facts(result.reset_index(drop=True)), sample=rows[:30]) + instruction(lang, '"answer" and "followups" (nothing else in the JSON)')}]
     try:
         if emit:
             narration = llm.stream_json(prompt, "answer", lambda text: emit("text", {"text": text}), lambda: emit("reset", {}),
@@ -434,7 +446,7 @@ def answer(ds: store.Dataset, question: str, history: list[ChatTurn], emit: Emit
     followups = [f for f in narration.get("followups", []) if isinstance(f, str)][:3]
     return json_safe({
         "intent": "query",
-        "answer": narration.get("answer") or f"The query returned {len(result)} rows.",
+        "answer": narration.get("answer") or say(lang, "row_count", n=len(result)),
         "sql": sql,
         "columns": list(result.columns),
         "data": rows,

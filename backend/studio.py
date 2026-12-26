@@ -22,6 +22,7 @@ from sklearn.preprocessing import StandardScaler
 import llm
 import store
 from data_utils import is_id_like, is_numeric, json_safe, pick_default_target, usable_feature_columns
+from language import Lang
 
 router = APIRouter()
 
@@ -59,7 +60,7 @@ def _impute(frame: pd.DataFrame, cols: list) -> pd.DataFrame:
 
 # ====================================================================== regression
 @router.post("/api/datasets/{dataset_id}/regression")
-def run_regression(dataset_id: str, req: TargetRequest):
+def run_regression(dataset_id: str, req: TargetRequest, lang: Lang):
     ds = store.get(dataset_id)
     df = ds.df
     target = resolve_target(ds, req.target)
@@ -120,7 +121,7 @@ def run_regression(dataset_id: str, req: TargetRequest):
             f"(model fit in plain words, the main drivers and their direction, 2 concrete actions). "
             f"Effects are the change in the target for a one-standard-deviation change in the feature. "
             f"Do not invent numbers. Facts: {facts}",
-            fallback=None,
+            fallback=None, lang=lang,
         )
         return json_safe(result)
     except HTTPException:
@@ -132,7 +133,7 @@ def run_regression(dataset_id: str, req: TargetRequest):
 
 # ====================================================================== AutoML
 @router.post("/api/datasets/{dataset_id}/ml/train")
-def train(dataset_id: str, req: TargetRequest):
+def train(dataset_id: str, req: TargetRequest, lang: Lang):
     ds = store.get(dataset_id)
     df = ds.df
     target = resolve_target(ds, req.target)
@@ -234,7 +235,7 @@ def train(dataset_id: str, req: TargetRequest):
             + (f"Note: '{dominant['feature']}' carries {dominant['importance']:.0f}% of the importance; if it is only known after "
                f"'{target}' (for example calculated from it), the score is inflated - say so. " if dominant else "")
             + "In 2 short paragraphs: how trustworthy the best model is, and what the key inputs suggest. Do not invent numbers.",
-            fallback=None,
+            fallback=None, lang=lang,
         )
         return json_safe(result)
     except HTTPException:

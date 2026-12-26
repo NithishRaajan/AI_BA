@@ -405,6 +405,64 @@ check("reload from disk", r.status_code == 200 and r.json()["rows"] == ds["rows"
 r = client.post(f"/api/datasets/{did}/aggregate", json={"x": "order_date", "y": "sales", "chart_type": "line"})
 check("dates survive Parquet", r.status_code == 200 and r.json()["x_kind"] == "time")
 
+# answer language: AI texts, insight cards and chat replies in Hindi or Tamil, chosen per request
+import re
+TA, HI = {"X-Answer-Language": "ta"}, {"X-Answer-Language": "hi"}
+tamil, hindi = (lambda t: bool(re.search("[\u0b80-\u0bff]", t))), (lambda t: bool(re.search("[\u0900-\u097f]", t)))
+def prompt_text():
+    return " ".join(m["content"] for m in CALLS[-1])
+english = client.get(f"/api/datasets/{did}").json()
+FAKE[:] = [llm.LLMUnavailable("offline")]
+j = client.get(f"/api/datasets/{did}", headers=TA).json()
+check("language: AI offline keeps the English summary", j["insight"] == english["insight"] and tamil(j["profile"]["insights"][0]["title"]), j["insight"])
+FAKE[:] = ["\u0b9a\u0bc1\u0bb0\u0bc1\u0b95\u0bcd\u0b95\u0bae\u0bcd"]
+j = client.get(f"/api/datasets/{did}", headers=TA).json(); p = j["profile"]
+cards = p["insights"]
+check("language: Tamil summary and cards", tamil(j["insight"]) and "in Tamil" in prompt_text() and all(tamil(c["title"] + c["body"]) for c in cards)
+      and [c["kind"] for c in cards] == [c["kind"] for c in english["profile"]["insights"]], [c["title"] for c in cards])
+check("language: quality notes and suggested questions", all(tamil(a["message"]) and a["column"] in a["message"] for a in p["anomalies"])
+      and len(p["anomalies"]) > 0 and len(p["suggested_questions"]) == 4 and all(map(tamil, p["suggested_questions"])), p["suggested_questions"])
+numbers = lambda text: sorted(re.findall(r"\d+(?:\.\d+)?", text))
+check("language: same numbers as in English", all(numbers(a["title"] + " " + a["body"]) == numbers(b["title"] + " " + b["body"])
+      for a, b in zip(cards, english["profile"]["insights"])) and [numbers(a["message"]) for a in p["anomalies"]] == [numbers(a["message"]) for a in english["profile"]["anomalies"]])
+n_calls = len(CALLS); store._cache.clear()
+again = client.get(f"/api/datasets/{did}", headers=TA).json()
+check("language: translation is saved, English unchanged", again == j and client.get(f"/api/datasets/{did}").json() == english
+      and client.get(f"/api/datasets/{did}", headers={"X-Answer-Language": "xx"}).json() == english and len(CALLS) == n_calls, len(CALLS) - n_calls)
+FAKE[:] = []
+r = client.post("/api/datasets", files={"file": ("lang.csv", "region,amount\n" + "\n".join(f"{'NS'[i % 2]},{i % 7 + 0.5}" for i in range(40)), "text/csv")}, headers=HI)
+lid = r.json()["id"]
+check("language: upload in Hindi", r.status_code == 200 and "in Hindi" in prompt_text() and all(hindi(c["title"]) for c in r.json()["profile"]["insights"]), r.json()["profile"]["insights"])
+r = client.patch(f"/api/datasets/{lid}/columns/amount", json={"name": "cost"}, headers=HI); cards = r.json()["profile"]["insights"]
+check("language: texts follow a renamed column", cards and any("cost" in c["body"] for c in cards) and not any("amount" in c["title"] + c["body"] for c in cards), cards)
+client.delete(f"/api/datasets/{lid}")
+j = client.post(f"/api/datasets/{did}/chat", json={"question": "ist"}, headers=TA).json()
+check("language: clarifying question", tamil(j["answer"]) and "ist" in j["answer"] and len(j["followups"]) == 3 and all(map(tamil, j["followups"])), j["answer"])
+FAKE[:] = [by_region, narrated]
+client.post(f"/api/datasets/{did}/chat/stream", json={"question": "sales by region"}, headers=HI)
+check("language: AI is told to answer in it", all("in Hindi" in " ".join(m["content"] for m in c) for c in CALLS[-2:]))
+FAKE[:] = [by_region, narrated]
+client.post(f"/api/datasets/{did}/chat", json={"question": "sales by region"})
+check("language: English prompts are unchanged", not any("in English" in " ".join(m["content"] for m in c) or "0-9" in " ".join(m["content"] for m in c) for c in CALLS[-2:]))
+FAKE[:] = [by_region, llm.LLMUnavailable("offline")]
+j = client.post(f"/api/datasets/{did}/chat", json={"question": "sales by region"}, headers=HI).json()
+check("language: fallback answer", hindi(j["answer"]) and "4" in j["answer"], j["answer"])
+FAKE[:] = [json.dumps({"intent": "forecast", "forecast": {"metric": "sales", "agg": "sum", "date_column": "order_date", "grain": "month", "horizon": 3}})]
+j = client.post(f"/api/datasets/{did}/chat", json={"question": "forecast sales"}, headers=TA).json()
+check("language: forecast answer", "in Tamil" in prompt_text() and all(map(tamil, j["followups"])), j["followups"])
+client.post(f"/api/datasets/{did}/drivers", json={"date_column": "order_date", "metric": "sales", "grain": "month"}, headers=HI)
+check("language: why it changed", "in Hindi" in prompt_text())
+client.post(f"/api/datasets/{did}/regression", json={}, headers=TA)
+check("language: regression", "in Tamil" in prompt_text())
+import language, string
+fields = lambda t: {f for _, f, _, _ in string.Formatter().parse(t) if f}
+grain_fields = lambda t: {"grain" if f.startswith("grain") else f for f in fields(t)}
+gaps = [(l, k) for l in ("hi", "ta") for k, t in language.TEXTS["en"].items()
+        if grain_fields(language.TEXTS[l].get(k, "")) != grain_fields(t) - ({"n"} if k == "unusual_one_more" else set())]
+used = {g: language.say(l, k, grain=g, **{f: "1" for f in fields(t) if not f.startswith("grain")})
+        for l in ("en", "hi", "ta") for k, t in language.TEXTS[l].items() if any(f.startswith("grain") for f in fields(t)) for g in main.analytics.GRAINS}
+check("language: every sentence is translated with the same values", not gaps and all(set(language.TEXTS[l]) == set(language.TEXTS["en"]) for l in ("hi", "ta")) and len(used) == 5, gaps)
+
 # small / awkward files
 r = client.post("/api/datasets", files={"file": ("tiny.CSV", io.BytesIO(b"name,score\nA,1\nB,2\n"), "text/csv")})
 check("tiny upper-case CSV", r.status_code == 200, r.text[:120])

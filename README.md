@@ -8,6 +8,7 @@ Upload a CSV or Excel file and Asyst will:
 - **Define your own metrics.** On the Data page, define a metric once, like `margin = profit / sales` or `revenue = units * unit_price` (number columns, numbers, `+ - * /` and brackets only). It is calculated for every row, kept up to date when you apply a fix or rename a column, and shows up in Explore, Forecast and Ask AI like any other number. Ratios are averaged rather than summed.
 - **See what moves together.** The Data page shows a correlation heatmap of the number columns (blue: they rise together, red: one rises as the other falls) and lists the strongest pairs in plain words, e.g. "Units and sales have a strong positive link (r = 0.78)". Links that only exist because a custom metric is calculated from the other column are marked as expected and listed last.
 - **Answer questions in plain English.** A planner turns your question into one read-only SQL query, runs it in a locked-down DuckDB sandbox, fixes its own SQL once if it fails, and answers only from the real result. You can open the SQL under every answer, switch its chart between bar, line and table, and open it in Explore with the same settings and filters when Explore can show the same numbers. Follow-up questions remember the conversation, and when a question is too vague to answer (say, one unclear word) it asks what you meant and suggests three questions to pick from. The answer text appears as it is written; its chart follows when the text is complete.
+- **Answer in your language.** The **Answer language** setting switches the AI summary, insight cards, suggested questions, new Ask AI answers and the AI explanations to English, Hindi or Tamil. Column names and values stay as they are in your data, and menus and chart labels stay in English.
 - **Keep your chats.** Every Ask AI conversation is saved with its dataset. **Past chats** reopens one with its answers and charts as they were given, without asking the AI again, and you can carry on where you stopped or delete it. The latest 50 per dataset are kept. A chat stays with the dataset version it was asked on.
 - **Explain why numbers moved.** Compares the latest full period with the one before and ranks the segments (region, product, …) that pushed the total up or pulled it down.
 - **Filter everything at once.** A filter bar above Overview, Explore, Why it changed and Forecast narrows all of them to a date range and chosen category values (say, `region` = West from 2025-08-01), shows how many rows are left, and stays set as you move between those pages.
@@ -26,6 +27,7 @@ Upload a CSV or Excel file and Asyst will:
 | `backend/main.py` | FastAPI app: datasets, profiling, charts, dashboard, forecast and change-analysis endpoints |
 | `backend/chatbot.py` | Ask-AI chat: planner, SQL sandbox, self-correction, narration |
 | `backend/chats.py` | Saved Ask AI conversations (one JSON file per chat in `backend/data/chats/`) |
+| `backend/language.py` | Answer language: the instruction added to AI prompts, and the app's own sentences in English, Hindi and Tamil |
 | `backend/explore_link.py` | Turns the SQL behind a chat chart into matching Explore settings |
 | `backend/pins.py` | Charts pinned to the Overview: stores how to draw them and redraws them from current data |
 | `backend/analytics.py` | Aggregation, anomaly detection, forecasting (ETS), driver analysis and automatic insight cards |
@@ -106,6 +108,8 @@ npx eslint .
 ```
 
 ## API overview
+
+Send the header `X-Answer-Language: hi` (Hindi) or `ta` (Tamil) to get summaries, insight texts and answers in that language; the default is English.
 
 | Method | Path | Purpose |
 |---|---|---|

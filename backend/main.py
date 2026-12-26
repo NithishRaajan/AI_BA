@@ -1,10 +1,13 @@
 # backend/main.py
 # Asyst API: per-dataset upload, profiling, charts, AI dashboard, forecasting,
 # change analysis, chat and modelling.
+import hashlib
 import json
 import os
 import re
 import sys
+import threading
+from collections import defaultdict
 
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
@@ -24,7 +27,8 @@ import pins as pinned
 import store
 from chatbot import router as chatbot_router
 from data_utils import json_safe, records
-from profiling import build_profile, change_column, clean, excel_sheets, read_upload
+from language import Lang, quality_note
+from profiling import build_profile, change_column, clean, excel_sheets, read_upload, suggest_questions
 from studio import router as studio_router
 
 app = FastAPI(title="Asyst API", version="2.0")
@@ -52,11 +56,49 @@ def health():
 
 
 # ---------------------------------------------------------------- datasets
-def dataset_payload(ds: store.Dataset) -> dict:
-    return json_safe({**ds.summary(), "profile": ds.profile, "insight": ds.insight})
+def dataset_payload(ds: store.Dataset, lang: str = "en") -> dict:
+    profile, insight = localized(ds, lang)
+    return json_safe({**ds.summary(), "profile": profile, "insight": insight})
 
 
-def summarize(name: str, profile: dict) -> str | None:
+# One translation per dataset and language at a time, so a page that loads twice doesn't ask the AI twice
+_text_locks: defaultdict[tuple, threading.Lock] = defaultdict(threading.Lock)
+
+
+def localized(ds: store.Dataset, lang: str) -> tuple[dict, str | None]:
+    """The profile and AI summary with their texts in the chosen language.
+
+    The stored ones are in English. Other languages are made the first time they are needed and saved with the dataset;
+    `made_from` tells when the English texts have changed since. Without the AI the summary stays in English for now.
+    """
+    if lang == "en":
+        return ds.profile, ds.insight
+    roles, rows = ds.profile.get("roles", {}), len(ds.df)
+    columns = {c["name"]: c for c in ds.profile.get("columns", [])}
+    notes = []
+    for a in ds.profile.get("anomalies", []):
+        c = columns[a["column"]]
+        n = c["stats"].get("outliers", 0) if a["kind"] == "outliers" else c["null_count"]
+        notes.append({**a, "message": quality_note(lang, a["kind"], a["column"], n, rows)})
+    profile = {**ds.profile, "anomalies": notes,
+               "suggested_questions": suggest_questions(roles.get("default_metric"), roles.get("dimensions", []), roles.get("dates", []), lang)}
+
+    english = json.dumps(json_safe([ds.insight, ds.profile.get("insights", [])]), sort_keys=True)
+    made_from = hashlib.sha256(english.encode()).hexdigest()
+    with _text_locks[ds.id, lang]:
+        texts = ds.texts.get(lang, {})
+        if texts.get("made_from") != made_from:
+            texts = {"made_from": made_from, "insights": analytics.auto_insights(ds.df, profile, lang), "insight": None}
+        profile["insights"] = texts["insights"]
+        if texts["insight"] is None:
+            texts = {**texts, "insight": summarize(ds.name, profile, lang)}
+            store.get(ds.id)  # 404 if it was deleted meanwhile, so saving doesn't bring it back
+            ds.texts = {**ds.texts, lang: texts}
+            store.save(ds, rows=False)
+    return profile, texts["insight"] or ds.insight
+
+
+def summarize(name: str, profile: dict, lang: str = "en") -> str | None:
     facts = {
         "file": name,
         "kpis": profile["kpis"],
@@ -69,7 +111,7 @@ def summarize(name: str, profile: dict) -> str | None:
         "You are a senior BI analyst. Write a 3-sentence executive summary of this dataset for a business user: "
         "what it contains, the most important finding, and one recommended next analysis. "
         f"Use only these computed facts, do not invent numbers: {facts}",
-        fallback=None,
+        fallback=None, lang=lang,
     )
 
 
@@ -91,7 +133,7 @@ async def list_sheets(file: UploadFile = File(...)):
 
 
 @app.post("/api/datasets")
-async def upload_dataset(file: UploadFile = File(...), sheet: str | None = Form(None)):
+async def upload_dataset(lang: Lang, file: UploadFile = File(...), sheet: str | None = Form(None)):
     filename, contents = await _read_file(file)
     raw, source = read_upload(filename, contents, sheet=sheet or None)
     df, date_columns, duplicates, raw_nulls = clean(raw)
@@ -101,7 +143,7 @@ async def upload_dataset(file: UploadFile = File(...), sheet: str | None = Form(
     name = f"{filename} ({source['sheet']})" if len(source.get("sheets", [])) > 1 else filename
     insight = summarize(name, profile)
     ds = store.create(name, df, date_columns, profile, insight)
-    return dataset_payload(ds)
+    return dataset_payload(ds, lang)
 
 
 @app.get("/api/datasets")
@@ -110,8 +152,8 @@ def list_datasets():
 
 
 @app.get("/api/datasets/{dataset_id}")
-def get_dataset(dataset_id: str):
-    return dataset_payload(store.get(dataset_id))
+def get_dataset(dataset_id: str, lang: Lang):
+    return dataset_payload(store.get(dataset_id), lang)
 
 
 @app.delete("/api/datasets/{dataset_id}")
@@ -146,7 +188,7 @@ class ColumnChange(BaseModel):
 
 
 @app.patch("/api/datasets/{dataset_id}/columns/{column}")
-def update_column(dataset_id: str, column: str, req: ColumnChange):
+def update_column(dataset_id: str, column: str, req: ColumnChange, lang: Lang):
     """Change a column's type and/or rename it; profile, insights and summary are rebuilt."""
     ds = store.get(dataset_id)
     if req.role is None and not (req.name and req.name.strip()):
@@ -167,7 +209,7 @@ def update_column(dataset_id: str, column: str, req: ColumnChange):
     ds.insight = summarize(ds.name, profile)
     ds.ml = {}  # trained models used the old columns
     store.save(ds)
-    return dataset_payload(ds)
+    return dataset_payload(ds, lang)
 
 
 # ---------------------------------------------------------------- cleaning suggestions (Data page)
@@ -183,7 +225,7 @@ class FixRequest(BaseModel):
 
 
 @app.post("/api/datasets/{dataset_id}/fixes")
-def apply_fix(dataset_id: str, req: FixRequest):
+def apply_fix(dataset_id: str, req: FixRequest, lang: Lang):
     """Apply one fix as a NEW dataset version; the dataset it was made from stays unchanged."""
     ds = store.get(dataset_id)
     df, fix = cleaning.apply(without_calculated(ds), ds.date_columns, ds.role_overrides, req.fix_id)
@@ -196,7 +238,7 @@ def apply_fix(dataset_id: str, req: FixRequest):
                        role_overrides=dict(ds.role_overrides), parent_id=ds.id, version=version,
                        metrics=[dict(m) for m in ds.metrics], pins=[dict(p) for p in ds.pins],
                        fixes=[*ds.fixes, {"id": fix["id"], "title": fix["title"], "affected_rows": fix["affected_rows"]}])
-    return dataset_payload(new)
+    return dataset_payload(new, lang)
 
 
 # ---------------------------------------------------------------- custom metrics (Data page)
@@ -206,7 +248,7 @@ class MetricRequest(BaseModel):
 
 
 @app.post("/api/datasets/{dataset_id}/metrics")
-def add_metric(dataset_id: str, req: MetricRequest):
+def add_metric(dataset_id: str, req: MetricRequest, lang: Lang):
     """Define a metric like margin = profit / sales once; it becomes a number column everywhere."""
     ds = store.get(dataset_id)
     df, metric = custom_metrics.add(ds.df, ds.metrics, req.name, req.formula)
@@ -215,11 +257,11 @@ def add_metric(dataset_id: str, req: MetricRequest):
     ds.profile = refresh(ds, df, ds.date_columns, overrides)
     ds.df, ds.role_overrides, ds.ml = df, overrides, {}
     store.save(ds)
-    return dataset_payload(ds)
+    return dataset_payload(ds, lang)
 
 
 @app.delete("/api/datasets/{dataset_id}/metrics/{name}")
-def delete_metric(dataset_id: str, name: str):
+def delete_metric(dataset_id: str, name: str, lang: Lang):
     ds = store.get(dataset_id)
     if not any(m["name"] == name for m in ds.metrics):
         raise HTTPException(status_code=404, detail=f"There is no custom metric called '{name}'.")
@@ -232,7 +274,7 @@ def delete_metric(dataset_id: str, name: str):
     ds.profile = refresh(ds, df, ds.date_columns, overrides)
     ds.df, ds.role_overrides, ds.ml = df, overrides, {}
     store.save(ds)
-    return dataset_payload(ds)
+    return dataset_payload(ds, lang)
 
 
 @app.get("/api/datasets/{dataset_id}/correlations")
@@ -483,21 +525,21 @@ def get_pins(dataset_id: str, filters: str | None = None):
 
 
 @app.post("/api/datasets/{dataset_id}/pins")
-def add_pin(dataset_id: str, req: Annotated[ExplorePin | ForecastPin | SqlPin, Field(discriminator="kind")]):
+def add_pin(dataset_id: str, req: Annotated[ExplorePin | ForecastPin | SqlPin, Field(discriminator="kind")], lang: Lang):
     ds = store.get(dataset_id)
     ds.pins = pinned.add(ds, req.model_dump())
     store.save(ds, rows=False)
-    return dataset_payload(ds)
+    return dataset_payload(ds, lang)
 
 
 @app.delete("/api/datasets/{dataset_id}/pins/{pin_id}")
-def delete_pin(dataset_id: str, pin_id: str):
+def delete_pin(dataset_id: str, pin_id: str, lang: Lang):
     ds = store.get(dataset_id)
     if not any(p["id"] == pin_id for p in ds.pins):
         raise HTTPException(status_code=404, detail="That chart is not pinned.")
     ds.pins = [p for p in ds.pins if p["id"] != pin_id]
     store.save(ds, rows=False)
-    return dataset_payload(ds)
+    return dataset_payload(ds, lang)
 
 
 class DriversRequest(BaseModel):
@@ -510,7 +552,7 @@ class DriversRequest(BaseModel):
 
 
 @app.post("/api/datasets/{dataset_id}/drivers")
-def drivers(dataset_id: str, req: DriversRequest):
+def drivers(dataset_id: str, req: DriversRequest, lang: Lang):
     ds = store.get(dataset_id)
     dims = req.dimensions or ds.profile.get("roles", {}).get("dimensions", [])
     result = analytics.drivers(filtered(ds, req.filters), ds.date_columns, dims, req.metric, req.date_column, req.agg, req.grain,
@@ -525,6 +567,6 @@ def drivers(dataset_id: str, req: DriversRequest):
         "Name the biggest contributors. Each dimension (e.g. region, category) is a separate breakdown of the SAME total, "
         "so never add or combine changes or shares from different dimensions. "
         f"Use only these facts: {facts}",
-        fallback=None,
+        fallback=None, lang=lang,
     )
     return json_safe(result)

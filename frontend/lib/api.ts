@@ -1,4 +1,6 @@
 // Typed client for the Asyst FastAPI backend.
+import { getLanguage } from "@/lib/language";
+
 export const API_URL = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(/\/$/, "");
 
 export type Role = "date" | "id" | "metric" | "dimension" | "text";
@@ -378,8 +380,11 @@ export class ApiError extends Error {
 
 async function send(path: string, init?: RequestInit): Promise<Response> {
   let res: Response;
+  const headers = new Headers(init?.headers);
+  const language = getLanguage();
+  if (language !== "en") headers.set("X-Answer-Language", language);
   try {
-    res = await fetch(`${API_URL}${path}`, init);
+    res = await fetch(`${API_URL}${path}`, { ...init, headers });
   } catch {
     throw new ApiError(`Can't reach the analysis server at ${API_URL}. Is the backend running?`, 0);
   }

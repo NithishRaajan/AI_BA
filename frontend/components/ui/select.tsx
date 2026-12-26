@@ -11,6 +11,7 @@ export interface SelectOption {
 /** Native select styled to match the design system (accessible and keyboard friendly). */
 export function Select({
   label,
+  labelHidden = false,
   value,
   onChange,
   options,
@@ -19,6 +20,8 @@ export function Select({
   disabled,
 }: {
   label?: string;
+  /** Keep the label for screen readers only. */
+  labelHidden?: boolean;
   value: string;
   onChange: (value: string) => void;
   options: SelectOption[];
@@ -30,7 +33,7 @@ export function Select({
   return (
     <div className={cn("flex min-w-0 flex-col gap-1.5", className)}>
       {label && (
-        <label htmlFor={id} className="text-xs font-medium text-muted-foreground">
+        <label htmlFor={id} className={labelHidden ? "sr-only" : "text-xs font-medium text-muted-foreground"}>
           {label}
         </label>
       )}

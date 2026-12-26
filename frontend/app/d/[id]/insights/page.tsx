@@ -13,6 +13,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { api, type DriversResult, type Grain } from "@/lib/api";
 import { filtersKey } from "@/lib/filters";
 import { formatNumber, formatSigned, pretty } from "@/lib/format";
+import { useLanguage } from "@/lib/language";
 import { isRatioMetric } from "@/lib/metrics";
 
 const GRAINS = [
@@ -34,9 +35,11 @@ export default function InsightsPage() {
   const [error, setError] = useState<string | null>(null);
   const [loadedKey, setLoadedKey] = useState("");
   const { filters } = useFilters();
+  // The explanation is written in the answer language
+  const language = useLanguage();
 
   // Fade the old result while a new one loads
-  const requestKey = [metric, dateCol, grain, filtersKey(filters)].join("|");
+  const requestKey = [metric, dateCol, grain, filtersKey(filters), language].join("|");
   const loading = loadedKey !== requestKey && result !== null;
 
   useEffect(() => {

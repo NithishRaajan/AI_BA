@@ -8,6 +8,7 @@ import pandas as pd
 from fastapi import HTTPException
 
 from data_utils import is_numeric
+from language import say
 
 AGGS = {"sum", "mean", "median", "count", "min", "max"}
 GRAINS = {"day": "D", "week": "W", "month": "M", "quarter": "Q", "year": "Y"}
@@ -613,7 +614,7 @@ def anomaly_grain(dates: pd.Series) -> str:
     return "day" if span <= 90 else "week" if span <= 365 * 3 else "month"
 
 
-def anomaly_card(df, date_col: str, metric: str) -> dict | None:
+def anomaly_card(df, date_col: str, metric: str, lang: str = "en") -> dict | None:
     """Insight card for the most unusual day/week/month of the main metric (None when nothing stands out)."""
     if date_col not in df.columns or not df[date_col].notna().any():
         return None
@@ -628,20 +629,23 @@ def anomaly_card(df, date_col: str, metric: str) -> dict | None:
     if not found:
         return None
     a = found[0]
-    label = series_label(metric, "sum")
+    label = say(lang, "total", metric=metric.replace("_", " "))
     diff = (a["value"] - a["expected"]) / abs(a["expected"]) * 100 if a["expected"] else None
-    how = f"{abs(diff):.0f}% {'above' if diff > 0 else 'below'}" if diff is not None else ("above" if a["direction"] == "high" else "below")
+    how = "unusual_above" if a["direction"] == "high" else "unusual_below"
+    body = say(lang, how if diff is not None else f"{how}_zero", label=label, value=_fmt(a["value"]), expected=_fmt(a["expected"]),
+               pct=f"{abs(diff or 0):.0f}")
     more = len(found) - 1
+    if more:
+        body += say(lang, "unusual_more" if more > 1 else "unusual_one_more", n=more, grain=grain)
     return {
         "kind": "anomaly", "tone": "warning",
-        "title": f"Unusual {grain}: {a['x']}",
-        "body": f"{label} was {_fmt(a['value'])}, {how} the usual ~{_fmt(a['expected'])} around then."
-                + (f" {more} other unusual {grain}{'s stand' if more > 1 else ' stands'} out too (pick the {grain} grain in Explore to see them)." if more else ""),
+        "title": say(lang, "unusual", grain=grain, period=a["x"]),
+        "body": body,
         "x": a["x"], "grain": grain,
     }
 
 
-def auto_insights(df, profile) -> list:
+def auto_insights(df, profile, lang: str = "en") -> list:
     """Statistical facts worth showing on the overview (no LLM involved)."""
     roles = profile.get("roles", {})
     metric, dims, dates = roles.get("default_metric"), roles.get("dimensions", []), roles.get("dates", [])
@@ -653,15 +657,18 @@ def auto_insights(df, profile) -> list:
                 up = d["change"] >= 0
                 cards.append({
                     "kind": "change", "tone": "good" if up else "bad",
-                    "title": f"{d['series_label']} {'up' if up else 'down'} {abs(d['change_pct']):.1f}%",
-                    "body": f"{d['current']['label']}: {_fmt(d['current']['value'])} vs {_fmt(d['previous']['value'])} in {d['previous']['label']}.",
+                    "title": say(lang, "change_up" if up else "change_down", label=say(lang, "total", metric=metric.replace("_", " ")), pct=f"{abs(d['change_pct']):.1f}"),
+                    "body": say(lang, "change_body", current=d["current"]["label"], value=_fmt(d["current"]["value"]),
+                                previous=d["previous"]["label"], before=_fmt(d["previous"]["value"])),
                 })
             if d["top_drivers"]:
                 t = d["top_drivers"][0]
+                share = t["share_of_change"]
                 cards.append({
                     "kind": "driver", "tone": "neutral",
-                    "title": f"Biggest mover: {t['dimension'].replace('_', ' ')} = {t['value']}",
-                    "body": f"Changed by {_fmt(t['delta'])}" + (f", {abs(t['share_of_change']) * 100:.0f}% of the total change." if t["share_of_change"] is not None else "."),
+                    "title": say(lang, "driver", dimension=t["dimension"].replace("_", " "), value=t["value"]),
+                    "body": say(lang, "driver_body", delta=_fmt(t["delta"])) if share is None
+                    else say(lang, "driver_body_share", delta=_fmt(t["delta"]), share=f"{abs(share) * 100:.0f}"),
                 })
         except HTTPException:
             pass
@@ -670,12 +677,12 @@ def auto_insights(df, profile) -> list:
             nxt = f["forecast"][0]
             cards.append({
                 "kind": "forecast", "tone": "neutral",
-                "title": f"Next {f['grain']} forecast: {_fmt(nxt['value'])}",
-                "body": f"Likely between {_fmt(nxt['lower'])} and {_fmt(nxt['upper'])} ({nxt['x']}).",
+                "title": say(lang, "forecast", grain=f["grain"], value=_fmt(nxt["value"])),
+                "body": say(lang, "forecast_body", lower=_fmt(nxt["lower"]), upper=_fmt(nxt["upper"]), period=nxt["x"]),
             })
         except HTTPException:
             pass
-        card = anomaly_card(df, dates[0], metric)
+        card = anomaly_card(df, dates[0], metric, lang)
         if card:
             cards.append(card)
     if metric and dims:
@@ -685,11 +692,11 @@ def auto_insights(df, profile) -> list:
         if len(sums) > 1 and total:
             cards.append({
                 "kind": "segment", "tone": "neutral",
-                "title": f"{sums.index[0]} leads {dim.replace('_', ' ')}",
-                "body": f"{sums.iloc[0] / total * 100:.0f}% of total {metric.replace('_', ' ')} ({_fmt(sums.iloc[0])}).",
+                "title": say(lang, "segment", value=sums.index[0], dimension=dim.replace("_", " ")),
+                "body": say(lang, "segment_body", pct=f"{sums.iloc[0] / total * 100:.0f}", metric=metric.replace("_", " "), value=_fmt(sums.iloc[0])),
             })
     for a in profile.get("anomalies", [])[:1]:
-        cards.append({"kind": "quality", "tone": "warning", "title": "Data quality", "body": a["message"]})
+        cards.append({"kind": "quality", "tone": "warning", "title": say(lang, "quality"), "body": a["message"]})
     return cards
 
 

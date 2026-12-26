@@ -7,6 +7,7 @@ from collections.abc import Callable, Iterator
 from groq import Groq
 
 import config
+import language
 
 
 class LLMUnavailable(Exception):
@@ -134,9 +135,9 @@ def stream_json(messages: list, field: str, on_text: Callable[[str], None], on_r
 
 
 def ask(prompt: str, model: str | None = None, temperature: float = 0.3, fallback: str | None = None,
-        on_text: Callable[[str], None] | None = None) -> str | None:
+        on_text: Callable[[str], None] | None = None, lang: str = "en") -> str | None:
     """Single-prompt helper that returns `fallback` instead of raising. `on_text` gets the text while it is written."""
-    prompt += "\n\nWrite plain text for a business reader: no Markdown, no LaTeX, no bullet symbols."
+    prompt += "\n\nWrite plain text for a business reader: no Markdown, no LaTeX, no bullet symbols." + language.instruction(lang)
     messages = [{"role": "user", "content": prompt}]
     try:
         if on_text is None:

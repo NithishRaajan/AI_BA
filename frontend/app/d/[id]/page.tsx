@@ -6,7 +6,7 @@ import {
   Activity, AlertTriangle, ArrowRight, FileDown, Lightbulb, Loader2, MessageSquareText, Sparkles, TrendingDown, TrendingUp, Users,
 } from "lucide-react";
 
-import { useDataset, useFilters } from "@/components/app/dataset-context";
+import { useDataset, useDatasetState, useFilters } from "@/components/app/dataset-context";
 import { PinnedCharts } from "@/components/app/pinned-charts";
 import { ErrorNote, PageHeader } from "@/components/app/states";
 import { ChartCard } from "@/components/charts/chart-card";
@@ -19,6 +19,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { api, type DashboardChart, type InsightCard } from "@/lib/api";
 import { describeFilters, filtersKey } from "@/lib/filters";
 import { formatNumber } from "@/lib/format";
+import { useLanguage } from "@/lib/language";
 import { exportReportPdf, reportFileName } from "@/lib/report-pdf";
 import { cn } from "@/lib/utils";
 
@@ -62,6 +63,8 @@ export default function OverviewPage() {
   const [error, setError] = useState<string | null>(null);
   const [filteredRows, setFilteredRows] = useState<number | null>(null);
   const { filters } = useFilters();
+  const { translating } = useDatasetState();
+  const language = useLanguage();
   // Fade the old charts while filtered ones load
   const requestKey = filtersKey(filters);
   const [loadedKey, setLoadedKey] = useState(requestKey);
@@ -112,7 +115,7 @@ export default function OverviewPage() {
         description={`${ds.name} ·${p.roles.metrics.length} metrics, ${p.roles.dimensions.length} categories${p.roles.dates.length ? `, ${p.roles.dates.length} date column` : ""}`}
         actions={
           <>
-          <Button variant="outline" onClick={exportPdf} disabled={exporting || !charts}
+          <Button variant="outline" onClick={exportPdf} disabled={exporting || !charts || translating}
             title="Download the KPIs, AI summary, insights and charts as a PDF">
             {exporting ? <Loader2 className="animate-spin" /> : <FileDown />} {exporting ? "Preparing PDF…" : "Export PDF"}
           </Button>
@@ -146,12 +149,12 @@ export default function OverviewPage() {
       </div>
 
       {(ds.insight || p.insights.length > 0) && (
-        <section className="grid gap-4 lg:grid-cols-[1fr_1.4fr]" data-report="full">
+        <section className={cn("grid gap-4 lg:grid-cols-[1fr_1.4fr]", translating && "opacity-60 transition-opacity")} aria-busy={translating} data-report="full">
           <div className="flex flex-col gap-3 rounded-xl bg-accent/60 p-5 ring-1 ring-primary/15">
             <p className="flex items-center gap-2 text-sm font-semibold text-accent-foreground">
               <Sparkles className="size-4" aria-hidden /> AI summary
             </p>
-            <p className="text-sm leading-relaxed">
+            <p className="text-sm leading-relaxed" lang={ds.insight ? language : undefined}>
               {ds.insight ?? "Add a GROQ_API_KEY to backend/.env to get an AI-written summary. The insights next to this are computed directly from your data."}
             </p>
             {p.suggested_questions.length > 0 && (

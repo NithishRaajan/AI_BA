@@ -6,6 +6,7 @@ import {
   BarChart3, BrainCircuit, Database, LayoutDashboard, MessageSquareText, Plus, Search, TrendingUp,
 } from "lucide-react";
 
+import { LanguageSelect } from "@/components/app/language-select";
 import { Logo } from "@/components/app/logo";
 import { ThemeToggle } from "@/components/app/theme-toggle";
 import { cn } from "@/lib/utils";
@@ -56,7 +57,8 @@ export function Sidebar({ id, name, rows }: { id: string; name: string; rows: nu
           );
         })}
       </nav>
-      <div className="p-3">
+      <div className="flex flex-col gap-3 p-3">
+        <LanguageSelect />
         <Link
           href="/"
           className="flex h-9 items-center justify-center gap-2 rounded-lg border text-sm font-medium transition-colors hover:bg-sidebar-accent"
@@ -76,7 +78,10 @@ export function MobileNav({ id }: { id: string }) {
     <div className="sticky top-0 z-20 border-b bg-background/90 backdrop-blur md:hidden">
       <div className="flex h-12 items-center justify-between px-4">
         <Logo />
-        <ThemeToggle />
+        <div className="flex items-center gap-1">
+          <LanguageSelect labelHidden className="w-36" />
+          <ThemeToggle />
+        </div>
       </div>
       <nav aria-label="Dataset" className="flex gap-1 overflow-x-auto px-3 pb-2">
         {NAV.map(({ href, label }) => {

@@ -11,6 +11,7 @@ from fastapi import HTTPException
 from data_utils import (
     ROLES, column_role, is_numeric, looks_like_date, pick_default_target, sanitize_column_names, to_datetime,
 )
+from language import quality_note, say
 
 
 CSV_DELIMITERS = (",", ";", "\t", "|")
@@ -178,7 +179,7 @@ def build_profile(df: pd.DataFrame, date_columns: list, duplicates_removed: int,
                     "kind": "outliers",
                     "column": col,
                     "severity": "serious" if pct > 5 else "warning",
-                    "message": f"{outliers} unusual values ({pct:.1f}% of rows) in '{col}' fall far outside the typical range.",
+                    "message": quality_note("en", "outliers", col, outliers, n_rows),
                 })
         else:
             counts = s.value_counts(dropna=True)
@@ -190,7 +191,7 @@ def build_profile(df: pd.DataFrame, date_columns: list, duplicates_removed: int,
                 "kind": "missing",
                 "column": col,
                 "severity": "serious" if nulls / n_rows > 0.5 else "warning",
-                "message": f"'{col}' is missing in {100 * nulls / n_rows:.0f}% of rows.",
+                "message": quality_note("en", "missing", col, nulls, n_rows),
             })
         if col in calculated:
             info["formula"] = calculated[col]
@@ -234,20 +235,21 @@ def build_profile(df: pd.DataFrame, date_columns: list, duplicates_removed: int,
     }
 
 
-def suggest_questions(metric: str | None, dims: list, dates: list) -> list:
+def suggest_questions(metric: str | None, dims: list, dates: list, lang: str = "en") -> list:
+    dims = [d.replace("_", " ") for d in dims]
     if not metric:
-        return [f"How many rows are there per {dims[0]}?"] if dims else ["Give me an overview of this dataset"]
+        return [say(lang, "ask_rows_per", dimension=dims[0])] if dims else [say(lang, "ask_overview")]
     m = metric.replace("_", " ")
     qs = []
     if dates:
-        qs.append(f"How has total {m} changed month over month?")
+        qs.append(say(lang, "ask_monthly", metric=m))
     if dims:
-        qs.append(f"Which {dims[0].replace('_', ' ')} has the highest {m}?")
+        qs.append(say(lang, "ask_highest", dimension=dims[0], metric=m))
     if len(dims) > 1:
-        qs.append(f"Compare average {m} by {dims[1].replace('_', ' ')}")
+        qs.append(say(lang, "ask_compare", metric=m, dimension=dims[1]))
     if dates:
-        qs.append(f"Forecast {m} for the next 3 months")
-    qs.append(f"What are the top 10 rows by {m}?")
+        qs.append(say(lang, "ask_forecast", metric=m))
+    qs.append(say(lang, "ask_top", metric=m))
     return qs[:4]
 
 

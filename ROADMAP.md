@@ -44,7 +44,7 @@ You can reorder, add or delete items at any time; the daily task always takes th
 - [x] **15. Export a report.** One-click PDF of the Overview (KPIs, AI summary, insights, pinned charts). _(done 2026-12-22)_
 - [x] **16. Chat history per dataset.** Save conversations on the server and show past chats in Ask AI. _(done 2026-12-23)_
 - [x] **17. Streaming answers.** Stream the chat answer text as it is generated (Server-Sent Events) so long answers appear immediately. _(done 2026-12-25)_
-- [ ] **18. Answer language.** Setting to answer in English, Hindi or Tamil (summaries, chat and insight text).
+- [x] **18. Answer language.** Setting to answer in English, Hindi or Tamil (summaries, chat and insight text). _(done 2026-12-26)_
 
 ## Phase 5: Platform
 

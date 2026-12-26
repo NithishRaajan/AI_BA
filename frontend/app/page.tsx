@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { BarChart3, FileSpreadsheet, MessageSquareText, Search, ShieldCheck, Trash2, TrendingUp } from "lucide-react";
 
+import { LanguageSelect } from "@/components/app/language-select";
 import { Logo } from "@/components/app/logo";
 import { ThemeToggle } from "@/components/app/theme-toggle";
 import { UploadDropzone } from "@/components/app/upload-dropzone";
@@ -42,6 +43,7 @@ export default function Home() {
         <Logo />
         <div className="flex items-center gap-2">
           {aiReady === false && <Badge variant="warning">AI key missing — add GROQ_API_KEY to backend/.env</Badge>}
+          <LanguageSelect labelHidden className="w-36" />
           <ThemeToggle />
         </div>
       </header>
